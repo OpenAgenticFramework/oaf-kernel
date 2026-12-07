@@ -301,6 +301,29 @@ def test_an_agent_node_whose_incoming_mapping_has_no_task_is_its_own_reason() ->
     assert problem.message_key == "graph.agent_task_missing"
 
 
+def test_an_unmapped_edge_from_code_that_never_names_task_into_an_agent_is_flagged() -> None:
+    """A schedule fed a code step that built ``{title, summary, link}`` into an agent with no
+    mapping: the graph had no problem and the run failed ``step.agent_message_missing``. Code
+    that names ``task`` (or ``input``, for a published agent) is left to the run-time check."""
+    built = "def run(items):\n    return [{'title': i.get('title')} for i in items]"
+    agent = n("agent.published:ask", agent_id="agt_" + "a" * 32)
+    quick = n("agent.quick:ask")
+    hook = n("trigger.webhook:h")
+    edges = [e("h", "c"), e("c", "ask")]
+    assert reasons([hook, n("data.code:c", source=built), agent], edges) == ["agent_task_missing"]
+    assert "agent_task_missing" in reasons([hook, n("data.code:c", source=built), quick], edges)
+    named = "def run(items):\n    return [{'task': i.get('title')} for i in items]"
+    assert reasons([hook, n("data.code:c", source=named), agent], edges) == []
+    assert "agent_task_missing" not in reasons([hook, n("data.code:c", source=named), quick], edges)
+    structured = "def run(items):\n    return [{'input': {'title': i['title']}} for i in items]"
+    assert reasons([hook, n("data.code:c", source=structured), agent], edges) == []
+    assert "agent_task_missing" in reasons(
+        [hook, n("data.code:c", source=structured), quick], edges
+    )
+    mapped = [e("h", "c"), _mapped("c", "ask", task="item.title")]
+    assert reasons([hook, n("data.code:c", source=built), agent], mapped) == []
+
+
 def test_a_published_agents_mapped_input_satisfies_rule_11_and_rule_12_needs_it() -> None:
     """OpenAgenticFramework#645: a published agent's mapped ``input`` object is its structured
     input, so rule 11 does not ask for ``task``; a quick agent still needs ``task``. Rule 12 flags

@@ -15,6 +15,7 @@ caller that publishes must not publish without it (the fake refuses to, M08 sect
 edge's mapping against the item its source emits (OpenAgenticFramework#628).
 """
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
@@ -46,6 +47,11 @@ __all__ = ["publish_refusal", "validate"]
 _ORDER = {reason: i for i, reason in enumerate(GRAPH_REASONS)}
 _AGENT_SLUGS = frozenset({"agent.published", "agent.quick"})
 _NO_TASK_TRIGGERS = frozenset({"trigger.schedule", "trigger.email"})
+#: The item fields that give each agent kind its message (``task``) or its structured input.
+_MESSAGE_FIELDS = {
+    "agent.quick": re.compile(r"\btask\b"),
+    "agent.published": re.compile(r"\b(?:task|input)\b"),
+}
 
 
 def _problem(
@@ -294,7 +300,10 @@ def validate(
     # the child no message, and the step fails ``step.agent_message_missing`` at run time. A
     # webhook's item is the object its caller posted, which may carry ``task`` itself; manual,
     # api and workflow triggers carry the caller's input, and a watcher the watched source's
-    # items: an unmapped edge from those is left to the run-time check.
+    # items: an unmapped edge from those is left to the run-time check. A code step's items are
+    # what its code returns, so an unmapped edge from one whose code never names ``task`` (or
+    # ``input``, for a published agent) is flagged; code that only passes items on maps
+    # ``task = item.task``.
     agents = {n for n, k in kinds.items() if k.slug in _AGENT_SLUGS}
     for i, edge in valid_edges:
         if edge.to_node not in agents:
@@ -306,6 +315,10 @@ def validate(
             # structured input, and needs no message.
             structured = by_id[edge.to_node].kind.slug == "agent.published" and "input" in fields
             missing = "task" not in fields and not structured
+        elif source is not None and source.slug == "data.code":
+            code = str(by_id[edge.from_node].settings.get("source", ""))
+            fields_named = _MESSAGE_FIELDS[by_id[edge.to_node].kind.slug].search(code)
+            missing = fields_named is None
         else:
             missing = source is not None and source.slug in _NO_TASK_TRIGGERS
         if missing:
