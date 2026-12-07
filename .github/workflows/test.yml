@@ -1,0 +1,116 @@
+name: Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    # Drafts: required jobs fail at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependents-schema:
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    name: dependents-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run pytest tests/test_dependents.py -v
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          # No host port named: the runner host is shared, so the port is assigned dynamically.
+          - 5432
+        # The data directory on tmpfs: the cluster is thrown away with the job, so durability buys
+        # nothing, and on disk the suite waited on fsync.
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      # Required check: a skip would count as passing, so on a draft it fails here, before
+      # any work. Marking the pull request ready starts the run that counts.
+      - name: A draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "This pull request is a draft. test runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the base of the range, and its copy of the classifier, must be reachable
+
+      # Whether this change is documentation-only (OpenAgenticFramework#698). The rules are in
+      # scripts/ci_docs_only.py, guarded by tests/test_ci_docs_only.py. Every way of not knowing --
+      # no range, a base without the script, a failed diff, an empty diff, an error -- answers
+      # `false`, so everything below runs.
+      #
+      # It is a STEP of this job rather than a `changes` job the way glue's is, because `test` is a
+      # required check: oaf-kernel#288 rules that a required job carries no job-level `if:` and no
+      # `needs:`, since either can skip it and GitHub counts a skipped required check as passing.
+      # So this job always runs and always reports its own result; what skips on a
+      # documentation-only change is the work below, which is all of the cost.
+      #
+      # The classifier is taken from the BASE revision, never from the checkout: the checkout is the
+      # pull request's tree, and a pull request that could edit the classifier could skip its own
+      # checks. On a push the base is the before-sha. A base without the script (no range, an
+      # all-zero before-sha, or a base older than this change) answers `false`.
+      #
+      # Values pass through env, never into the script text.
+      - name: Decide whether this change is documentation-only
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv python install 3.12
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv sync --frozen
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv run ruff check .
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv run ruff format --check .
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv run mypy src
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv run oaf-lint src
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+      - run: uv run pytest
+        if: ${{ (github.event_name != 'pull_request' || steps.decide.outputs.docs_only != 'true') }}
+        env:
+          # The job context is available to steps, not to job-level env.
+          OAF_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres

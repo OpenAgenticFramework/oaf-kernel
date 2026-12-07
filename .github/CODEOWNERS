@@ -1,0 +1,21 @@
+# Release managers own the files that decide what a kernel change is tested against and how it is
+# released (ADR 0021 points 6 and 10). With "require review from code owners" turned on for main,
+# a change to any of these needs a release manager's approval.
+#
+# Release managers today: @oscarvalenzuelab. Replace with a team once one has write access here.
+
+/dependents.yaml        @oscarvalenzuelab
+/.github/workflows/**   @oscarvalenzuelab
+/.github/CODEOWNERS     @oscarvalenzuelab
+/docs/RELEASING.md      @oscarvalenzuelab
+/.github/ISSUE_TEMPLATE/kernel-release.md   @oscarvalenzuelab
+
+# Licence, contribution terms and security policy are owner decisions (issue #587).
+# With "require review from code owners" turned on for main, a change to any of these
+# needs the owner's approval.
+
+/LICENSE                @oscarvalenzuelab
+/NOTICE                 @oscarvalenzuelab
+/THIRD_PARTY_NOTICES.md @oscarvalenzuelab
+/.clabot                @oscarvalenzuelab
+/SECURITY.md            @oscarvalenzuelab

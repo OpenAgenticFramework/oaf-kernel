@@ -1,0 +1,29 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {"text": "Let me check."},
+          {
+            "functionCall": {
+              "id": "fc_7Kq2Vn",
+              "name": "weather",
+              "args": {"city": "Lima"}
+            }
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 61,
+    "candidatesTokenCount": 17,
+    "totalTokenCount": 78,
+    "cachedContentTokenCount": 32
+  },
+  "modelVersion": "gemini-2.5-flash-001",
+  "responseId": "V1pKaPq2Vn"
+}

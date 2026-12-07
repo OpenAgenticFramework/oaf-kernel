@@ -1,0 +1,1138 @@
+description: 'The ADR 0003 golden set (point 8): expressions, inputs and expected values or errors. Every CEL implementation,
+  and every upgrade of one, must produce exactly these before it ships. *_json fields are JSON text, so numbers
+  enter under the point 4 rule exactly as item data does. expect_error names the M8 error code; ''any'' accepts
+  any refusal. Generated inputs: $repeat (a string repeated), $range (0..n-1), $quoted (a string literal of n characters),
+  $nest (n nested parentheses).'
+bounds:
+  length: 4096
+  depth: 32
+  cost: 100000
+  wall_clock_ms: 100
+  string_bytes: 1048576
+  list: 10000
+cases:
+- id: mul-double-int
+  tag: numbers
+  expr: item.price * item.qty
+  item_json: '{"price":2.5,"qty":3}'
+  expect:
+    type: double
+    value: 7.5
+- id: mul-int-literal
+  tag: numbers
+  expr: item.qty * 2
+  item_json: '{"qty":3}'
+  expect:
+    type: double
+    value: 6
+- id: mul-literal-left
+  tag: numbers
+  expr: 2 * item.qty
+  item_json: '{"qty":3}'
+  expect:
+    type: double
+    value: 6
+- id: div-half
+  tag: numbers
+  expr: item.total / 2
+  item_json: '{"total":3}'
+  expect:
+    type: double
+    value: 1.5
+- id: div-literal-left
+  tag: numbers
+  expr: 1 / item.d
+  item_json: '{"d":4}'
+  expect:
+    type: double
+    value: 0.25
+- id: div-fields
+  tag: numbers
+  expr: item.a / item.b
+  item_json: '{"a":1,"b":4}'
+  expect:
+    type: double
+    value: 0.25
+- id: add-literal
+  tag: numbers
+  expr: item.a + 1
+  item_json: '{"a":1.5}'
+  expect:
+    type: double
+    value: 2.5
+- id: sub-literal-left
+  tag: numbers
+  expr: 10 - item.a
+  item_json: '{"a":2.5}'
+  expect:
+    type: double
+    value: 7.5
+- id: mod-literal
+  tag: numbers
+  expr: item.n % 3
+  item_json: '{"n":7}'
+  expect:
+    type: double
+    value: 1
+- id: mod-negative-truncates
+  tag: numbers
+  expr: item.n % 3
+  item_json: '{"n":-7}'
+  expect:
+    type: double
+    value: -1
+- id: mod-fields
+  tag: numbers
+  expr: item.a % item.b
+  item_json: '{"a":7,"b":4}'
+  expect:
+    type: double
+    value: 3
+- id: mod-zero
+  tag: numbers
+  expr: item.n % 0
+  item_json: '{"n":5}'
+  expect_error: expression.evaluation
+- id: gt-literal
+  tag: numbers
+  expr: item.amount > 100
+  item_json: '{"amount":150}'
+  expect:
+    type: bool
+    value: true
+- id: le-literal-equal
+  tag: numbers
+  expr: item.amount <= 100
+  item_json: '{"amount":100}'
+  expect:
+    type: bool
+    value: true
+- id: eq-literal
+  tag: numbers
+  expr: item.amount == 100
+  item_json: '{"amount":100}'
+  expect:
+    type: bool
+    value: true
+- id: ne-literal
+  tag: numbers
+  expr: item.amount != 100
+  item_json: '{"amount":100.5}'
+  expect:
+    type: bool
+    value: true
+- id: lt-literal
+  tag: numbers
+  expr: item.a < 3
+  item_json: '{"a":2.5}'
+  expect:
+    type: bool
+    value: true
+- id: ge-literal-left
+  tag: numbers
+  expr: 3 >= item.a
+  item_json: '{"a":3}'
+  expect:
+    type: bool
+    value: true
+- id: range-and
+  tag: numbers
+  expr: item.a > 2 && item.a < 4
+  item_json: '{"a":3}'
+  expect:
+    type: bool
+    value: true
+- id: int-literal-division-stays-int
+  tag: numbers
+  expr: 7 / 2
+  expect:
+    type: int
+    value: 3
+- id: explicit-int
+  tag: numbers
+  expr: int(item.a)
+  item_json: '{"a":3.9}'
+  expect:
+    type: int
+    value: 3
+- id: explicit-double
+  tag: numbers
+  expr: double(7) / 2
+  expect:
+    type: double
+    value: 3.5
+- id: big-int-literal-exact
+  tag: numbers
+  expr: '9007199254740993'
+  expect:
+    type: int
+    value: 9007199254740993
+- id: big-int-input-exact
+  tag: numbers
+  expr: item.id
+  item_json: '{"id":9007199254740993}'
+  expect:
+    type: int
+    value: 9007199254740993
+- id: big-int-plus-one
+  tag: numbers
+  expr: item.id + 1
+  item_json: '{"id":9007199254740993}'
+  expect:
+    type: int
+    value: 9007199254740994
+- id: big-negative-int-exact
+  tag: numbers
+  expr: item.id
+  item_json: '{"id":-9007199254740993}'
+  expect:
+    type: int
+    value: -9007199254740993
+- id: two-pow-53-enters-double
+  tag: numbers
+  expr: item.id
+  item_json: '{"id":9007199254740992}'
+  expect:
+    type: double
+    value: 9007199254740992
+- id: json-int-enters-double
+  tag: numbers
+  expr: item.qty
+  item_json: '{"qty":3}'
+  expect:
+    type: double
+    value: 3
+- id: json-int-type-is-double
+  tag: numbers
+  expr: type(item.qty) == double
+  item_json: '{"qty":3}'
+  expect:
+    type: bool
+    value: true
+- id: float-sum-ieee
+  tag: numbers
+  expr: item.a + item.b
+  item_json: '{"a":0.1,"b":0.2}'
+  expect:
+    type: double
+    value: 0.30000000000000004
+- id: chain
+  tag: numbers
+  expr: item.price * item.qty * 2
+  item_json: '{"price":1.25,"qty":4}'
+  expect:
+    type: double
+    value: 10
+- id: negation
+  tag: numbers
+  expr: -item.a
+  item_json: '{"a":2}'
+  expect:
+    type: double
+    value: -2
+- id: double-times-double
+  tag: numbers
+  expr: item.qty * item.qty
+  item_json: '{"qty":3}'
+  expect:
+    type: double
+    value: 9
+- id: big-int-times-double
+  tag: numbers
+  expr: item.id * 2.0
+  item_json: '{"id":9007199254740993}'
+  expect:
+    type: double
+    value: 1.8014398509481984e+16
+- id: int-divide-by-zero
+  tag: numbers
+  expr: 1 / 0
+  expect_error: expression.evaluation
+- id: int-overflow
+  tag: numbers
+  expr: 9223372036854775807 + 1
+  expect_error: expression.evaluation
+- id: hole-id-int
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":3}'
+  expect:
+    type: string
+    value: '3'
+- id: hole-id-integral-double
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":3.0}'
+  expect:
+    type: string
+    value: '3'
+- id: hole-id-string
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":"A-1"}'
+  expect:
+    type: string
+    value: A-1
+- id: hole-id-true
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":true}'
+  expect:
+    type: string
+    value: 'true'
+- id: hole-id-null
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":null}'
+  expect:
+    type: string
+    value: ''
+- id: hole-id-list
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":[1,2]}'
+  expect:
+    type: string
+    value: '[1,2]'
+- id: hole-id-map
+  tag: holes
+  template: '{{ item.id }}'
+  item_json: '{"id":{"a":1}}'
+  expect:
+    type: string
+    value: '{"a":1}'
+- id: hole-two-fields
+  tag: holes
+  template: Order {{ item.id }} for {{ item.customer.name }}
+  item_json: '{"id":3,"customer":{"name":"Ada"}}'
+  expect:
+    type: string
+    value: Order 3 for Ada
+- id: hole-fraction
+  tag: holes
+  template: '{{ item.price }}'
+  item_json: '{"price":2.5}'
+  expect:
+    type: string
+    value: '2.5'
+- id: hole-arithmetic
+  tag: holes
+  template: '{{ item.price * item.qty }}'
+  item_json: '{"price":2.5,"qty":3}'
+  expect:
+    type: string
+    value: '7.5'
+- id: hole-division
+  tag: holes
+  template: '{{ item.total / 2 }}'
+  item_json: '{"total":3}'
+  expect:
+    type: string
+    value: '1.5'
+- id: hole-big-int
+  tag: holes
+  template: '{{ item.big }}'
+  item_json: '{"big":9007199254740993}'
+  expect:
+    type: string
+    value: '9007199254740993'
+- id: hole-small-plain-notation
+  tag: holes
+  template: '{{ item.v }}'
+  item_json: '{"v":1e-07}'
+  expect:
+    type: string
+    value: '0.0000001'
+- id: hole-tiny-plain-notation
+  tag: holes
+  template: '{{ item.v }}'
+  item_json: '{"v":1.5e-10}'
+  expect:
+    type: string
+    value: '0.00000000015'
+- id: hole-huge-plain-notation
+  tag: holes
+  template: '{{ item.v }}'
+  item_json: '{"v":1e+21}'
+  expect:
+    type: string
+    value: '1000000000000000000000'
+- id: hole-negative
+  tag: holes
+  template: '{{ item.v }}'
+  item_json: '{"v":-4}'
+  expect:
+    type: string
+    value: '-4'
+- id: hole-map-sorted-keys
+  tag: holes
+  template: '{{ item.m }}'
+  item_json: '{"m":{"b":1,"a":2}}'
+  expect:
+    type: string
+    value: '{"a":2,"b":1}'
+- id: hole-nested-json
+  tag: holes
+  template: '{{ item.n }}'
+  item_json: '{"n":{"x":[1,{"y":null}]}}'
+  expect:
+    type: string
+    value: '{"x":[1,{"y":null}]}'
+- id: hole-mixed-list
+  tag: holes
+  template: '{{ item.l }}'
+  item_json: '{"l":[1.5,"a",true,null]}'
+  expect:
+    type: string
+    value: '[1.5,"a",true,null]'
+- id: hole-unicode
+  tag: holes
+  template: '{{ item.s }}'
+  item_json: '{"s":"\u00f1and\u00fa"}'
+  expect:
+    type: string
+    value: ñandú
+- id: hole-unicode-in-json
+  tag: holes
+  template: '{{ item.l }}'
+  item_json: '{"l":["\u00f1"]}'
+  expect:
+    type: string
+    value: '["ñ"]'
+- id: hole-concat-inside
+  tag: holes
+  template: Hi {{ item.first + " " + item.last }}
+  item_json: '{"first":"Ada","last":"Lovelace"}'
+  expect:
+    type: string
+    value: Hi Ada Lovelace
+- id: hole-bool-expression
+  tag: holes
+  template: '{{ item.qty > 2 }}'
+  item_json: '{"qty":3}'
+  expect:
+    type: string
+    value: 'true'
+- id: hole-int-literal-division
+  tag: holes
+  template: '{{ 7 / 2 }}'
+  expect:
+    type: string
+    value: '3'
+- id: hole-adjacent
+  tag: holes
+  template: '{{ item.a }}{{ item.b }}'
+  item_json: '{"a":1,"b":2}'
+  expect:
+    type: string
+    value: '12'
+- id: hole-braces-in-string
+  tag: holes
+  template: '{{ "}}" }}'
+  expect:
+    type: string
+    value: '}}'
+- id: hole-empty-string
+  tag: holes
+  template: '[{{ item.e }}]'
+  item_json: '{"e":""}'
+  expect:
+    type: string
+    value: '[]'
+- id: hole-missing-field-errors
+  tag: holes
+  template: x {{ item.missing }}
+  item_json: '{}'
+  expect_error: expression.field_not_found
+  message: field "missing" not found in item 0
+- id: hole-text-around
+  tag: holes
+  template: '  {{ item.id }}  '
+  item_json: '{"id":3}'
+  expect:
+    type: string
+    value: '  3  '
+- id: whole-expression-keeps-double
+  tag: holes
+  expr: item.id
+  item_json: '{"id":3}'
+  expect:
+    type: double
+    value: 3
+- id: whole-expression-keeps-list
+  tag: holes
+  expr: item.l
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: list
+    value:
+    - 1
+    - 2
+- id: whole-expression-keeps-map
+  tag: holes
+  expr: item.m
+  item_json: '{"m":{"a":1}}'
+  expect:
+    type: map
+    value:
+      a: 1
+- id: plain-concat-number-fails
+  tag: holes
+  expr: '"Order " + item.id'
+  item_json: '{"id":3}'
+  expect_error: expression.evaluation
+- id: hole-unclosed
+  tag: holes
+  template: Order {{ item.id
+  item_json: '{"id":3}'
+  expect_error: expression.syntax
+- id: missing-field-error
+  tag: missing
+  expr: item.vip
+  item_json: '{"a":1}'
+  expect_error: expression.field_not_found
+  message: field "vip" not found in item 0
+- id: missing-field-error-index
+  tag: missing
+  expr: item.vip
+  item_json: '{"a":1}'
+  index: 3
+  expect_error: expression.field_not_found
+  message: field "vip" not found in item 3
+- id: missing-nested-field
+  tag: missing
+  expr: item.customer.vip
+  item_json: '{"customer":{"name":"Ada"}}'
+  expect_error: expression.field_not_found
+  message: field "vip" not found in item 0
+- id: missing-index-syntax
+  tag: missing
+  expr: item["vip"]
+  item_json: '{}'
+  expect_error: expression.field_not_found
+  message: field "vip" not found in item 0
+- id: missing-is-not-null
+  tag: missing
+  expr: item.vip == null
+  item_json: '{}'
+  expect_error: expression.field_not_found
+- id: present-null-is-null
+  tag: missing
+  expr: item.vip == null
+  item_json: '{"vip":null}'
+  expect:
+    type: bool
+    value: true
+- id: present-null-hole-empty
+  tag: missing
+  template: '{{ item.vip }}'
+  item_json: '{"vip":null}'
+  expect:
+    type: string
+    value: ''
+- id: has-missing
+  tag: missing
+  expr: has(item.vip)
+  item_json: '{}'
+  expect:
+    type: bool
+    value: false
+- id: has-present
+  tag: missing
+  expr: has(item.vip)
+  item_json: '{"vip":"gold"}'
+  expect:
+    type: bool
+    value: true
+- id: has-present-null
+  tag: missing
+  expr: has(item.vip)
+  item_json: '{"vip":null}'
+  expect:
+    type: bool
+    value: true
+- id: has-nested-missing
+  tag: missing
+  expr: has(item.customer.vip)
+  item_json: '{"customer":{}}'
+  expect:
+    type: bool
+    value: false
+- id: has-ternary
+  tag: missing
+  expr: 'has(item.vip) ? "VIP" : "standard"'
+  item_json: '{}'
+  expect:
+    type: string
+    value: standard
+- id: has-ternary-present
+  tag: missing
+  expr: 'has(item.vip) ? "VIP" : "standard"'
+  item_json: '{"vip":true}'
+  expect:
+    type: string
+    value: VIP
+- id: optional-missing
+  tag: missing
+  expr: item.?vip.orValue("standard")
+  item_json: '{}'
+  expect:
+    type: string
+    value: standard
+- id: optional-present
+  tag: missing
+  expr: item.?vip.orValue("standard")
+  item_json: '{"vip":"gold"}'
+  expect:
+    type: string
+    value: gold
+- id: optional-has-value
+  tag: missing
+  expr: item.?vip.hasValue()
+  item_json: '{}'
+  expect:
+    type: bool
+    value: false
+- id: optional-chain
+  tag: missing
+  expr: item.?customer.?vip.orValue("x")
+  item_json: '{}'
+  expect:
+    type: string
+    value: x
+- id: optional-chain-present
+  tag: missing
+  expr: item.?customer.?vip.orValue("x")
+  item_json: '{"customer":{"vip":"y"}}'
+  expect:
+    type: string
+    value: y
+- id: optional-in-hole
+  tag: missing
+  template: '{{ item.?vip.orValue("standard") }}'
+  item_json: '{}'
+  expect:
+    type: string
+    value: standard
+- id: optional-number-default
+  tag: missing
+  expr: item.?n.orValue(0) + 1
+  item_json: '{}'
+  expect:
+    type: int
+    value: 1
+- id: optional-number-present
+  tag: missing
+  expr: item.?n.orValue(0) + 1
+  item_json: '{"n":2}'
+  expect:
+    type: double
+    value: 3
+- id: optional-index
+  tag: missing
+  expr: item[?"vip"].orValue("d")
+  item_json: '{}'
+  expect:
+    type: string
+    value: d
+- id: re-match
+  tag: regex
+  expr: item.s.matches("^[A-Z]-\\d+$")
+  item_json: '{"s":"A-1"}'
+  expect:
+    type: bool
+    value: true
+- id: re-no-match
+  tag: regex
+  expr: item.s.matches("^[A-Z]-\\d+$")
+  item_json: '{"s":"A-x"}'
+  expect:
+    type: bool
+    value: false
+- id: re-search-semantics
+  tag: regex
+  expr: '"abc".matches("b")'
+  expect:
+    type: bool
+    value: true
+- id: re-case-flag
+  tag: regex
+  expr: '"ABC".matches("(?i)abc")'
+  expect:
+    type: bool
+    value: true
+- id: re-unicode-dot
+  tag: regex
+  expr: '"ñ".matches("^.$")'
+  expect:
+    type: bool
+    value: true
+- id: re-empty-pattern
+  tag: regex
+  expr: '"x".matches("")'
+  expect:
+    type: bool
+    value: true
+- id: re-backreference-refused
+  tag: regex
+  expr: '"aa".matches("(a)\\1")'
+  expect_error: expression.regex_invalid
+- id: re-lookahead-refused
+  tag: regex
+  expr: '"ab".matches("a(?=b)")'
+  expect_error: expression.regex_invalid
+- id: re-invalid-refused
+  tag: regex
+  expr: '"a".matches("(")'
+  expect_error: expression.regex_invalid
+- id: re-catastrophic-is-linear
+  tag: regex
+  expr: item.s.matches("^(a+)+$")
+  item_json: '{"s":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"}'
+  expect:
+    type: bool
+    value: false
+- id: re-nested-quantifier-linear
+  tag: regex
+  expr: item.s.matches("^(a|aa)*$")
+  item_json: '{"s":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"}'
+  expect:
+    type: bool
+    value: false
+- id: map-int-literals
+  tag: library
+  expr: '[1, 2, 3].map(x, x * 2)'
+  expect:
+    type: list
+    value:
+    - 2
+    - 4
+    - 6
+- id: map-item-numbers
+  tag: library
+  expr: item.l.map(x, x * 2)
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: list
+    value:
+    - 2.0
+    - 4.0
+- id: filter
+  tag: library
+  expr: item.l.filter(x, x > 1)
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: list
+    value:
+    - 2.0
+- id: exists
+  tag: library
+  expr: item.l.exists(x, x == 2)
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: bool
+    value: true
+- id: all
+  tag: library
+  expr: item.l.all(x, x > 0)
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: bool
+    value: true
+- id: exists-one
+  tag: library
+  expr: item.l.exists_one(x, x > 1)
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: bool
+    value: true
+- id: size-list
+  tag: library
+  expr: size(item.l)
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: int
+    value: 2
+- id: size-string-method
+  tag: library
+  expr: item.s.size()
+  item_json: '{"s":"\u00f1and\u00fa"}'
+  expect:
+    type: int
+    value: 5
+- id: starts-with
+  tag: library
+  expr: item.s.startsWith("A")
+  item_json: '{"s":"A-1"}'
+  expect:
+    type: bool
+    value: true
+- id: ends-with
+  tag: library
+  expr: item.s.endsWith("1")
+  item_json: '{"s":"A-1"}'
+  expect:
+    type: bool
+    value: true
+- id: contains
+  tag: library
+  expr: item.s.contains("-")
+  item_json: '{"s":"A-1"}'
+  expect:
+    type: bool
+    value: true
+- id: concat-strings
+  tag: library
+  expr: '"a" + "b"'
+  expect:
+    type: string
+    value: ab
+- id: concat-lists
+  tag: library
+  expr: '[1, 2] + [3]'
+  expect:
+    type: list
+    value:
+    - 1
+    - 2
+    - 3
+- id: index-list
+  tag: library
+  expr: item.l[0]
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: double
+    value: 1
+- id: index-out-of-range
+  tag: library
+  expr: item.l[5]
+  item_json: '{"l":[1,2]}'
+  expect_error: expression.evaluation
+- id: in-list
+  tag: library
+  expr: '"x" in item.tags'
+  item_json: '{"tags":["x","y"]}'
+  expect:
+    type: bool
+    value: true
+- id: in-map
+  tag: library
+  expr: '"a" in item.m'
+  item_json: '{"m":{"a":1}}'
+  expect:
+    type: bool
+    value: true
+- id: map-index
+  tag: library
+  expr: item.m["a"]
+  item_json: '{"m":{"a":1}}'
+  expect:
+    type: double
+    value: 1
+- id: ternary
+  tag: library
+  expr: 'item.flag ? "y" : "n"'
+  item_json: '{"flag":true}'
+  expect:
+    type: string
+    value: y
+- id: not
+  tag: library
+  expr: '!item.flag'
+  item_json: '{"flag":true}'
+  expect:
+    type: bool
+    value: false
+- id: or-absorbs-error
+  tag: library
+  expr: true || item.missing
+  item_json: '{}'
+  expect:
+    type: bool
+    value: true
+- id: and-absorbs-error
+  tag: library
+  expr: false && item.missing
+  item_json: '{}'
+  expect:
+    type: bool
+    value: false
+- id: or-absorbs-error-commutative
+  tag: library
+  expr: item.missing || true
+  item_json: '{}'
+  expect:
+    type: bool
+    value: true
+- id: int-from-string
+  tag: library
+  expr: int("42")
+  expect:
+    type: int
+    value: 42
+- id: double-from-string
+  tag: library
+  expr: double("1.5")
+  expect:
+    type: double
+    value: 1.5
+- id: string-from-int
+  tag: library
+  expr: string(42)
+  expect:
+    type: string
+    value: '42'
+- id: timestamp-from-run
+  tag: library
+  expr: timestamp(run.started_at).getFullYear()
+  run_json: '{"id":"run_1","started_at":"2026-11-18T10:00:00Z"}'
+  expect:
+    type: int
+    value: 2026
+- id: bool-equality
+  tag: library
+  expr: item.a == item.b
+  item_json: '{"a":"x","b":"x"}'
+  expect:
+    type: bool
+    value: true
+- id: list-equality
+  tag: library
+  expr: item.l == [1.0, 2.0]
+  item_json: '{"l":[1,2]}'
+  expect:
+    type: bool
+    value: true
+- id: map-literal
+  tag: library
+  expr: '{"name": item.name, "n": item.n}'
+  item_json: '{"name":"Ada","n":2}'
+  expect:
+    type: map
+    value:
+      name: Ada
+      n: 2.0
+- id: items-size
+  tag: scope
+  expr: items.size()
+  items_json: '[{"a":1},{"a":2},{"a":3}]'
+  expect:
+    type: int
+    value: 3
+- id: items-index
+  tag: scope
+  expr: items[1].a
+  items_json: '[{"a":1},{"a":2}]'
+  expect:
+    type: double
+    value: 2
+- id: items-sum-via-map
+  tag: scope
+  expr: items.map(i, i.a)
+  items_json: '[{"a":1},{"a":2}]'
+  expect:
+    type: list
+    value:
+    - 1.0
+    - 2.0
+- id: node-output
+  tag: scope
+  expr: node.fetch[0].x
+  node_json: '{"fetch":[{"x":1}]}'
+  expect:
+    type: double
+    value: 1
+- id: run-id
+  tag: scope
+  expr: run.id
+  run_json: '{"id":"run_1","started_at":"2026-11-18T10:00:00Z"}'
+  expect:
+    type: string
+    value: run_1
+- id: vars-threshold
+  tag: scope
+  expr: item.qty > vars.threshold
+  item_json: '{"qty":5}'
+  vars_json: '{"threshold":3}'
+  expect:
+    type: bool
+    value: true
+- id: undeclared-variable
+  tag: scope
+  expr: secrets.token
+  item_json: '{}'
+  expect_error: any
+- id: sandbox-00
+  tag: sandbox
+  expr: __import__("os")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-01
+  tag: sandbox
+  expr: open("/etc/passwd")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-02
+  tag: sandbox
+  expr: item.__class__
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-03
+  tag: sandbox
+  expr: item.__dict__
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-04
+  tag: sandbox
+  expr: getattr(item, "a")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-05
+  tag: sandbox
+  expr: os.environ
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-06
+  tag: sandbox
+  expr: eval("1")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-07
+  tag: sandbox
+  expr: exec("1")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-08
+  tag: sandbox
+  expr: '"".__class__'
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-09
+  tag: sandbox
+  expr: item.keys()
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-10
+  tag: sandbox
+  expr: item.get("a")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-11
+  tag: sandbox
+  expr: item.pop("a")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-12
+  tag: sandbox
+  expr: system("ls")
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-13
+  tag: sandbox
+  expr: now()
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-14
+  tag: sandbox
+  expr: env.HOME
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: sandbox-15
+  tag: sandbox
+  expr: run.__init__
+  item_json: '{"a":1}'
+  run_json: '{"id":"run_1"}'
+  expect_error: any
+- id: length-at-limit
+  tag: bounds
+  expr:
+    $quoted: a
+    times: 4087
+    suffix: .size()
+  expect:
+    type: int
+    value: 4087
+- id: length-over-limit
+  tag: bounds
+  expr:
+    $quoted: a
+    times: 4095
+    suffix: ''
+  expect_error: expression.too_long
+- id: depth-at-limit
+  tag: bounds
+  expr:
+    $nest: 32
+  expect:
+    type: int
+    value: 1
+- id: depth-over-limit
+  tag: bounds
+  expr:
+    $nest: 33
+  expect_error: expression.too_deep
+- id: depth-in-hole-over-limit
+  tag: bounds
+  template:
+    $nest: 33
+    hole: true
+  expect_error: expression.too_deep
+- id: cost-over-limit
+  tag: bounds
+  expr: item.l.map(x, item.l.map(y, x)).size()
+  item_json: '{"l":{"$range":400}}'
+  expect_error: expression.too_costly
+- id: wall-clock-over-limit
+  tag: bounds
+  expr: item.l.map(x, item.l.map(y, x + y)).size()
+  item_json: '{"l":{"$range":3000}}'
+  expect_error: expression.too_costly
+- id: string-at-limit
+  tag: bounds
+  expr: (item.s + item.s).size()
+  item_json: '{"s":{"$repeat":"a","times":524288}}'
+  expect:
+    type: int
+    value: 1048576
+- id: string-over-limit
+  tag: bounds
+  expr: item.s + item.s
+  item_json: '{"s":{"$repeat":"a","times":524289}}'
+  expect_error: expression.string_too_large
+- id: hole-string-over-limit
+  tag: bounds
+  template: '{{ item.s }}{{ item.s }}'
+  item_json: '{"s":{"$repeat":"a","times":524289}}'
+  expect_error: expression.string_too_large
+- id: list-at-limit
+  tag: bounds
+  expr: (item.l + [1.0]).size()
+  item_json: '{"l":{"$range":9999}}'
+  expect:
+    type: int
+    value: 10000
+- id: list-over-limit
+  tag: bounds
+  expr: item.l + [1.0]
+  item_json: '{"l":{"$range":10000}}'
+  expect_error: expression.list_too_large
+- id: nested-list-over-limit
+  tag: bounds
+  expr: '[item.l + [1.0]]'
+  item_json: '{"l":{"$range":10000}}'
+  expect_error: expression.list_too_large

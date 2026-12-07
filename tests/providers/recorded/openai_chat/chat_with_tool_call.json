@@ -1,0 +1,32 @@
+{
+  "id": "chatcmpl-BxQ2eKpL9vHn3TzWqA7mYd",
+  "object": "chat.completion",
+  "created": 1762150000,
+  "model": "gpt-4o-2024-08-06",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_9kQ2vXnR",
+            "type": "function",
+            "function": {"name": "weather", "arguments": "{\"city\":\"Lima\"}"}
+          }
+        ]
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 61,
+    "completion_tokens": 17,
+    "total_tokens": 78,
+    "prompt_tokens_details": {"cached_tokens": 32, "audio_tokens": 0},
+    "completion_tokens_details": {"reasoning_tokens": 0, "audio_tokens": 0}
+  },
+  "system_fingerprint": "fp_3a7c1b09"
+}

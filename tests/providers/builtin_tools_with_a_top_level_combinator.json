@@ -1,0 +1,171 @@
+[
+  {
+    "name": "http.get",
+    "description": "Sends a GET request to a URL on one of the agent's allowed hosts, or to a path under the agent's HTTP connection, and returns the status, a few headers and the body.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 4096,
+          "pattern": "^https?://",
+          "description": "An absolute http(s) URL on one of the agent's allowed hosts."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^/",
+          "description": "A path under the agent's HTTP connection, from /."
+        },
+        "headers": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "description": "Request headers. Authorization, Cookie, Proxy-Authorization and Host are set by the platform and refused here."
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "url"
+          ]
+        },
+        {
+          "required": [
+            "path"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "http.request",
+    "description": "Sends a POST, PUT, PATCH or DELETE request to a URL on one of the agent's allowed hosts, or to a path under the agent's HTTP connection. Never retried automatically after an unknown outcome.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 4096,
+          "pattern": "^https?://",
+          "description": "An absolute http(s) URL on one of the agent's allowed hosts."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^/",
+          "description": "A path under the agent's HTTP connection, from /."
+        },
+        "headers": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "description": "Request headers. Authorization, Cookie, Proxy-Authorization and Host are set by the platform and refused here."
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 1048576
+        }
+      },
+      "required": [
+        "method"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "url"
+          ]
+        },
+        {
+          "required": [
+            "path"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "github.find_by_marker",
+    "description": "Finds the issue or comment a github.create_issue or github.comment call with this input and idempotency key made, if it was made.",
+    "input_schema": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 201,
+              "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$",
+              "description": "owner/name: the connection's repository."
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "body": {
+              "type": "string",
+              "maxLength": 60000
+            }
+          },
+          "required": [
+            "repository",
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 201,
+              "pattern": "^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$",
+              "description": "owner/name: the connection's repository."
+            },
+            "number": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9999999999
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60000
+            }
+          },
+          "required": [
+            "repository",
+            "number",
+            "body"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+]

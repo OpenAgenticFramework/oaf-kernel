@@ -1,0 +1,22 @@
+# Every repository that pins oaf-kernel today (ADR 0021 points 6 and 7).
+#
+# Read by the manual tag gate in docs/RELEASING.md and, once P1-38 lands, by the contract fan-out.
+# Each `repo` is a repository in the OpenAgenticFramework organization; `workflow` is the file in its
+# .github/workflows that runs the kernel contract tests. Keep entries sorted by `repo`.
+#
+# A repository joins once it pins oaf-kernel and leaves when it stops; the tag gate asks for a green
+# run from every entry. Changes need release-manager review (.github/CODEOWNERS);
+# tests/test_dependents.py checks the schema.
+dependents:
+  - repo: oaf-api
+    workflow: kernel-contract.yml
+  - repo: oaf-box
+    workflow: kernel-contract.yml
+  - repo: oaf-engines
+    workflow: kernel-contract.yml
+  - repo: oaf-orchestrator
+    workflow: kernel-contract.yml
+  - repo: oaf-runner
+    workflow: kernel-contract.yml
+  - repo: oaf-triggers
+    workflow: kernel-contract.yml

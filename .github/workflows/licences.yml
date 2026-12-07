@@ -1,0 +1,46 @@
+name: Licences
+# Every runtime dependency's licence against the organization's allowlist (audit G56, ADR 0010 as
+# amended), through the shared workflow rather than a copy of it: the check and the allowlist are
+# one file in the glue repository, and changing the allowlist is a licence decision taken there.
+#
+# It checks the runtime set (`uv sync --frozen --no-dev`): a development tool is not distributed.
+#
+# No deploy key is passed. The shared workflow needs one only for a caller that pins oaf-kernel,
+# and this IS oaf-kernel.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    # The same list every licences workflow in this organisation uses. This one is a call to a
+    # reusable workflow, so the job-level `if` below makes a draft SKIP rather than fail, and a
+    # skipped job satisfies a required check. `ready_for_review` starts the run that counts, and
+    # `converted_to_draft` stops an earlier green result standing for a head nobody has checked.
+    # `edited` is absent here as it is from every workflow in the organisation, so a pull request
+    # retargeted onto main waits for its next push before this reports.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Scoped by workflow as well as ref, as most of the organisation's licences workflows are: a
+  # group keyed on the ref alone can be shared with another workflow that happens to pick the same
+  # name. Note what the ref means for a pull request: every revision of one shares
+  # refs/pull/N/merge, so re-running an older revision cancels a run in flight for the current
+  # head, and that head then waits for its own next run.
+  group: licences-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  licences:
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    # @main is the calling convention the shared workflow's own header documents and every
+    # caller in the organisation uses, so the allowlist is one file rather than one per repository.
+    # It is a moving ref: a change there reaches this gate without review here, which is the point
+    # for a policy file and the cost of not copying it.
+    uses: OpenAgenticFramework/OpenAgenticFramework/.github/workflows/licences-reusable.yml@main
+    with:
+      repo-licence: Apache-2.0

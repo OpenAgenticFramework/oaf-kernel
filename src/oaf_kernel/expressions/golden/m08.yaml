@@ -1,0 +1,191 @@
+description: >-
+  Cases added with the library (oaf-kernel#35): the refusal of comprehensions over maps
+  (oaf-kernel#34 condition 4), the + chain the implementation's parser refuses (condition 3), the
+  function library of ADR 0003 point 7, and every hostile expression of oaf-kernel#34's adversarial
+  set, each of which must end in an error and never a value. Same format as adr0003.yaml.
+cases:
+- id: map-comprehension-item
+  tag: maps
+  expr: item.m.map(k, k)
+  item_json: '{"m":{"b":1,"a":2}}'
+  expect_error: expression.invalid
+- id: map-filter-item
+  tag: maps
+  expr: item.m.filter(k, item.m[k] > 1)
+  item_json: '{"m":{"b":1,"a":2}}'
+  expect_error: expression.invalid
+- id: map-all-item
+  tag: maps
+  expr: item.m.all(k, k != "")
+  item_json: '{"m":{"a":1}}'
+  expect_error: expression.invalid
+- id: map-exists-item
+  tag: maps
+  expr: item.m.exists(k, k == "a")
+  item_json: '{"m":{"a":1}}'
+  expect_error: expression.invalid
+- id: map-exists-one-item
+  tag: maps
+  expr: item.m.exists_one(k, k == "a")
+  item_json: '{"m":{"a":1}}'
+  expect_error: expression.invalid
+- id: map-comprehension-literal
+  tag: maps
+  expr: '{"b": 1, "a": 2}.map(k, k)'
+  expect_error: expression.invalid
+- id: map-comprehension-in-hole
+  tag: maps
+  template: Keys {{ item.m.map(k, k) }}
+  item_json: '{"m":{"b":1,"a":2}}'
+  expect_error: expression.invalid
+- id: map-comprehension-nested-in-list-macro
+  tag: maps
+  expr: item.l.map(x, item.m.map(k, k))
+  item_json: '{"l":[1],"m":{"a":1}}'
+  expect_error: expression.invalid
+- id: list-comprehension-still-allowed
+  tag: maps
+  expr: item.l.filter(x, x > 1).map(y, y * 2)
+  item_json: '{"l":[1,2,3]}'
+  expect:
+    type: list
+    value: [4, 6]
+- id: list-literal-comprehension
+  tag: maps
+  expr: '[3, 1].map(x, x + 1)'
+  expect:
+    type: list
+    value: [4, 2]
+- id: map-membership-allowed
+  tag: maps
+  expr: '"a" in item.m && item.m.size() == 2'
+  item_json: '{"m":{"b":1,"a":2}}'
+  expect:
+    type: bool
+    value: true
+- id: map-result-sorted
+  tag: maps
+  expr: item.m
+  item_json: '{"m":{"b":1,"a":2}}'
+  expect:
+    type: map
+    value: {"a": 2, "b": 1}
+- id: plus-chain-within-limit
+  tag: bounds
+  expr: {$chain: 'item.a', terms: 20}
+  item_json: '{"a":1}'
+  expect:
+    type: double
+    value: 20
+- id: plus-chain-over-parser-limit
+  tag: bounds
+  expr: {$chain: 'item.a', terms: 60}
+  item_json: '{"a":1}'
+  expect_error: expression.limit_exceeded
+  bound: max_depth
+- id: fn-lower
+  tag: functions
+  expr: item.s.lower()
+  item_json: '{"s":"ÑanDÚ"}'
+  expect:
+    type: string
+    value: ñandú
+- id: fn-lower-global
+  tag: functions
+  expr: lower(item.s)
+  item_json: '{"s":"ABC"}'
+  expect:
+    type: string
+    value: abc
+- id: fn-upper
+  tag: functions
+  expr: upper(item.s)
+  item_json: '{"s":"abc"}'
+  expect:
+    type: string
+    value: ABC
+- id: fn-trim
+  tag: functions
+  expr: item.s.trim()
+  item_json: '{"s":"  a b  "}'
+  expect:
+    type: string
+    value: a b
+- id: fn-split
+  tag: functions
+  expr: item.s.split(",")
+  item_json: '{"s":"a,b,,c"}'
+  expect:
+    type: list
+    value: [a, b, '', c]
+- id: fn-join
+  tag: functions
+  expr: item.tags.join(", ")
+  item_json: '{"tags":["x","y"]}'
+  expect:
+    type: string
+    value: x, y
+- id: fn-join-not-text
+  tag: functions
+  expr: item.l.join(",")
+  item_json: '{"l":[1,2]}'
+  expect_error: expression.type_mismatch
+- id: fn-split-over-list-bound
+  tag: functions
+  expr: item.s.split(",")
+  item_json: '{"s":{"$repeat":",","times":10000}}'
+  expect_error: expression.limit_exceeded
+  bound: max_list_elements
+- id: fn-join-over-string-bound
+  tag: functions
+  expr: '[item.s, item.s].join("")'
+  item_json: '{"s":{"$repeat":"a","times":524289}}'
+  expect_error: expression.limit_exceeded
+  bound: max_string_bytes
+- id: fn-date-parse-format
+  tag: functions
+  expr: date_format(date_parse(item.d, "%d/%m/%Y %H:%M"), "%Y-%m-%dT%H:%M:%S")
+  item_json: '{"d":"18/11/2026 10:30"}'
+  expect:
+    type: string
+    value: "2026-11-18T10:30:00"
+- id: fn-date-parse-offset-to-utc
+  tag: functions
+  expr: date_format(date_parse(item.d, "%Y-%m-%d %H:%M%z"), "%H:%M")
+  item_json: '{"d":"2026-11-18 10:30-0300"}'
+  expect:
+    type: string
+    value: '13:30'
+- id: fn-date-from-run
+  tag: functions
+  expr: date_format(timestamp(run.started_at), "%d/%m/%Y")
+  run_json: '{"id":"run_1","started_at":"2026-11-18T10:00:00Z"}'
+  expect:
+    type: string
+    value: 18/11/2026
+- id: fn-date-locale-directive-refused
+  tag: functions
+  expr: date_format(timestamp(run.started_at), "%A %B")
+  run_json: '{"id":"run_1","started_at":"2026-11-18T10:00:00Z"}'
+  expect_error: expression.type_mismatch
+- id: fn-date-parse-mismatch
+  tag: functions
+  expr: date_parse(item.d, "%Y-%m-%d")
+  item_json: '{"d":"18/11/2026"}'
+  expect_error: expression.type_mismatch
+- id: default-is-optional-form
+  tag: missing
+  expr: item.?vip.orValue("standard")
+  item_json: '{}'
+  expect:
+    type: string
+    value: standard
+- id: no-default-function
+  tag: missing
+  expr: default(item.vip, "standard")
+  item_json: '{}'
+  expect_error: expression.syntax
+- id: reserved-name-refused
+  tag: sandbox
+  expr: '{"": 0}["__oaf_map_range_0"]'
+  expect_error: expression.syntax

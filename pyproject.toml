@@ -1,0 +1,100 @@
+[project]
+name = "oaf-kernel"
+version = "0.8.0"
+description = "Shared platform rules for OpenAgenticFramework services"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "pydantic>=2.12",  # Field(exclude_if=...) on ToolResultPart.untrusted (OpenAgenticFramework#456)
+    "sqlalchemy[asyncio]>=2",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.13",
+    "uuid6>=2024.7.10",
+    "cryptography>=43",
+    "jsonschema>=4.23",
+    "referencing>=0.28",
+    "opentelemetry-sdk>=1.45,<2",
+    "opentelemetry-exporter-otlp>=1.45,<2",
+    # The CEL implementation chosen by oaf-kernel#34. Pinned exactly: a new version is a new
+    # expression language version (ADR 0003 point 7; src/oaf_kernel/expressions/version.py).
+    "cel-expr-python==0.1.4",
+    # The golden set (src/oaf_kernel/expressions/golden/) is YAML and ships with the package.
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+# The four vendor SDKs of ADR 0001 rule 3, one extra per wire protocol: a service installs the
+# protocols it calls and nothing else. Each is bounded below at the version these adapters were
+# built and tested against and above at the next major, because ADR 0001's Consequences ask for
+# these to be upgraded deliberately rather than picked up by a resolver.
+openai = ["openai>=3.42,<4"]
+anthropic = ["anthropic>=2.4,<3"]
+boto3 = ["boto3>=1.43,<2"]
+google-genai = ["google-genai>=2.34,<3"]
+# Every protocol at once, for a service that offers all seven provider kinds of 6.4.
+providers = [
+    "anthropic>=2.4,<3",
+    "boto3>=1.43,<2",
+    "google-genai>=2.34,<3",
+    "openai>=3.42,<4",
+]
+
+[dependency-groups]
+dev = [
+    "anthropic>=2.4,<3",
+    "boto3>=1.43,<2",
+    "google-genai>=2.34,<3",
+    "httpx>=0.27",
+    "mypy>=1.11",
+    "openai>=3.42,<4",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pyyaml>=6",
+    "ruff>=0.6",
+    "types-boto3[bedrock-runtime]>=1.43",
+    "types-jsonschema>=4.26.0.20261006",
+    "types-pyyaml>=6",
+    "uvicorn>=0.54,<1",
+]
+
+[project.scripts]
+oaf-migrate = "oaf_kernel.db.migrate:main"
+oaf-lint = "oaf_kernel.db.lint:main"
+
+[project.entry-points.pytest11]
+oaf_kernel_suites = "oaf_kernel.testing.plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/oaf_kernel"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# `live` reaches real providers with real keys and costs money: deselected unless asked for by
+# name, so a plain `pytest` run never spends a tenant's budget (tests/providers/test_live.py).
+addopts = "-m 'not live'"
+markers = [
+    "live: reaches a real provider with a real key; run with `-m live` and keys in the environment",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+
+# The CEL implementation ships .pyi files but no py.typed marker; only expressions/engine.py,
+# check.py and worker.py import it.
+[[tool.mypy.overrides]]
+module = ["cel_expr_python", "cel_expr_python.*"]
+ignore_missing_imports = true

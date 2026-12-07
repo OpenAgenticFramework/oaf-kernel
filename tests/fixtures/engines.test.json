@@ -1,0 +1,42 @@
+{
+  "engines": [
+    {
+      "engine_id": "minimal",
+      "version": "0.3.0",
+      "image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000003",
+      "optional_events": ["run.llm_call.completed", "run.tool_call.completed"],
+      "can_resume": true,
+      "supported_settings": ["git", "memory.conversation"],
+      "supported_provider_protocols": ["anthropic_messages", "gemini", "openai_chat"],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    },
+    {
+      "engine_id": "minimal",
+      "version": "0.4.0",
+      "image_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000004",
+      "optional_events": [
+        "run.llm_call.completed",
+        "run.progress.reported",
+        "run.tool_call.completed",
+        "run.tool_call.started"
+      ],
+      "can_resume": true,
+      "supported_settings": ["git", "memory.conversation", "reasoning_strategy"],
+      "supported_provider_protocols": ["anthropic_messages", "gemini", "openai_chat"],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    },
+    {
+      "engine_id": "engine_a.test-cli",
+      "version": "0.1.0",
+      "image_digest": "sha256:00000000000000000000000000000000000000000000000000000000000000a1",
+      "optional_events": [],
+      "can_resume": false,
+      "supported_settings": [],
+      "supported_provider_protocols": ["anthropic_messages", "bedrock_converse"],
+      "needs_workspace": true,
+      "needs_git_checkout": true
+    }
+  ]
+}
