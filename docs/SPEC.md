@@ -384,8 +384,8 @@ catalogue, the engine descriptor fixture `tests/fixtures/engines.test.json`, and
 - **Expressions** see only JSON values; no host, environment or attribute access.
 - **Tests use planted values** (`sk-PLANTED-…`), never real keys. Live provider tests are behind the
   `live` marker, off by default.
-- **The kernel repository holds no key.** Dependents read it with the read-only deploy key secret
-  `OAF_KERNEL_DEPLOY_KEY`; images use the BuildKit SSH mount and never copy a key.
+- **The kernel repository holds no key.** It is public: dependents and their images fetch it over
+  https with no credential.
 
 ## 6. Non-functional requirements (exact numbers)
 
