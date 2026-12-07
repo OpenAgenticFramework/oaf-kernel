@@ -89,9 +89,8 @@ uv run --no-sync pytest
 ## How dependents pin it
 
 A dependent names the kernel in `[tool.uv.sources]` with the git URL and a `tag` or a commit `rev`;
-today both `oaf-api` and `oaf-runner` pin a `rev`. The repository is private, so CI reads it with a
-read-only deploy key held as a repository secret, and image builds use the BuildKit SSH mount
-(`docker build --ssh default`). A key is never copied into an image, a file or a log.
+today the dependents pin a `rev`. The repository is public, so dependents, their CI and their image
+builds fetch it over https with no key.
 
 ## Releases and tags
 
