@@ -51,6 +51,7 @@ from oaf_kernel.contracts.m04_providers import (
     ModelListOrder,
     ModelPrice,
     ModelRef,
+    NoInjection,
     PriceAnswer,
     Provider,
     ProviderCreate,
@@ -255,7 +256,11 @@ _DEFAULT_BASE_URL: dict[ProviderKind, str] = {
 }
 
 
-def _injection(kind: ProviderKind, region: str | None) -> HeaderInjection | SigV4Injection:
+def _injection(
+    kind: ProviderKind, region: str | None
+) -> HeaderInjection | SigV4Injection | NoInjection:
+    if kind == "ollama":
+        return NoInjection()
     if kind == "bedrock":
         assert region is not None
         return SigV4Injection(region=region)
