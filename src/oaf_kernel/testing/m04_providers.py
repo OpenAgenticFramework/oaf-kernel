@@ -30,6 +30,7 @@ from oaf_kernel.contracts.m04_providers import (
     ModelDefaultsUpdate,
     ModelPrice,
     ModelRef,
+    NoInjection,
     Provider,
     ProviderCreate,
     Providers,
@@ -523,6 +524,8 @@ class M04ProvidersSuite(ContractSuite):
         )
         assert created.status == "ok" and not created.has_key and created.base_url == base
         assert await svc.get_provider_secret_handle(run, created.id) is None
+        # The route says keyless itself, so the broker never infers it from a missing secret.
+        assert (await svc.get_provider_route(run, created.id)).injection == NoInjection()
         assert await harness.secret_reads(admin) == []
 
     async def test_openai_compatible_needs_base_url(

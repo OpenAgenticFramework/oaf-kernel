@@ -48,6 +48,7 @@ __all__ = [
     "GetProviderRoute",
     "GetRunSpend",
     "HeaderInjection",
+    "NoInjection",
     "KeyTestResult",
     "LLMProvider",
     "ListedModel",
@@ -258,13 +259,23 @@ class SigV4Injection(_Model):
     region: str
 
 
+class NoInjection(_Model):
+    """A keyless provider kind (Ollama): the broker forwards with no key header and reads no
+    secret. Stated by the kind, never inferred from a missing secret, so a keyed provider whose
+    secret was deleted is still refused."""
+
+    kind: Literal["none"] = "none"
+
+
 class ProviderRoute(_Model):
     """Ruling R22: what the broker's route table needs. No handle, no key."""
 
     provider_id: str
     base_url: str
     protocol: ProviderProtocol
-    injection: Annotated[HeaderInjection | SigV4Injection, Field(discriminator="kind")]
+    injection: Annotated[
+        HeaderInjection | SigV4Injection | NoInjection, Field(discriminator="kind")
+    ]
 
 
 class UsageRecordIn(_Model):
