@@ -42,6 +42,7 @@ __all__ = [
     "AuditLog",
     "AuditRecord",
     "Email",
+    "EmailOutcomes",
     "EmailDeliveryQuery",
     "EmailDeliveryState",
     "EmailTemplate",
@@ -106,6 +107,10 @@ EmailTemplate = UntenantedEmailTemplate | TenantedEmailTemplate
 
 class SendResult(BaseModel):
     status: Literal["queued", "not_configured"]  # not_configured: the caller shows a copyable link
+    # The queued message's id (``eml_...``), so the caller can later ask whether it was delivered
+    # (``undelivered_emails``). Set only when ``status`` is ``queued``. Added 2026-12-09 with a
+    # default, so a result built without it still validates.
+    email_id: str | None = None
 
 
 AlertCondition = Literal[
@@ -193,6 +198,18 @@ class Email(Protocol):
         no credential means no tenant reaches the callee. Admin-triggered reset mail
         (``createPasswordResetLink``, M01) carries a ``session`` and uses ``send_email``. Added
         2026-11-02."""
+
+
+class EmailOutcomes(Protocol):
+    """What became of mail already queued. Its own protocol rather than a member of ``Email``, so
+    a sender that only sends (``oaf-auth``) does not have to answer it. Added 2026-12-09."""
+
+    async def undelivered_emails(self, ctx: TenantContext, email_ids: list[str]) -> dict[str, str]:
+        """Which of ``email_ids`` (from ``SendResult.email_id``) failed for good, each with its
+        reason word (``smtp_connect_failed``, ``smtp_auth_refused``...). A message still queued, or
+        sent, is not in the answer, and neither is an id M13 does not know. In process only: M1
+        reads it to mark an invitation whose mail never left. Never the address or the body.
+        Added 2026-12-09."""
 
 
 class Alerts(Protocol):

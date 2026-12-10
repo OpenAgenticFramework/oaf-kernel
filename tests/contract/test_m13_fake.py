@@ -541,6 +541,28 @@ async def test_outbox_repr_hides_the_link_a_test_can_still_click() -> None:
     assert "ana@example.test" in repr(message)  # repr still says which message it is
 
 
+async def test_a_queued_message_has_an_id_and_says_when_it_was_given_up_on() -> None:
+    fake = FakeObservability()
+    fake.configure_email(True)
+    ctx = await FakeHarness().context("a", "session", "admin")
+    first = await fake.send_email(ctx, "invitation", "a@x.test", "en", {"link": "l"})
+    second = await fake.send_email(ctx, "invitation", "b@x.test", "en", {"link": "l"})
+    assert first.email_id and second.email_id and first.email_id != second.email_id
+    assert [m.id for m in fake.outbox] == [first.email_id, second.email_id]
+    assert await fake.undelivered_emails(ctx, [first.email_id, second.email_id]) == {}
+    fake.give_up_on(first.email_id, "smtp_auth_refused")
+    assert await fake.undelivered_emails(ctx, [first.email_id, second.email_id, "eml_x"]) == {
+        first.email_id: "smtp_auth_refused"
+    }
+
+
+async def test_not_configured_carries_no_email_id() -> None:
+    fake = FakeObservability()
+    ctx = await FakeHarness().context("a", "session", "admin")
+    result = await fake.send_email(ctx, "invitation", "a@x.test", "en", {"link": "l"})
+    assert (result.status, result.email_id) == ("not_configured", None)
+
+
 async def _call(fake: FakeObservability, ctx: TenantContext, operation: str) -> object:
     entry = AuditEntry(
         tenant_id=ctx.tenant_id,
@@ -567,6 +589,7 @@ async def _call(fake: FakeObservability, ctx: TenantContext, operation: str) -> 
         "send_untenanted_email": lambda: fake.send_untenanted_email(
             "verify_email", "a@x.test", "en", {}
         ),
+        "undelivered_emails": lambda: fake.undelivered_emails(ctx, []),
         "send_test_email": lambda: fake.send_test_email("a@x.test"),
         "raise_alert": lambda: fake.raise_alert(
             ctx, "workflow_failed", "workflow", new_id("wf"), {}
