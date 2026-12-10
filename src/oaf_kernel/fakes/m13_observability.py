@@ -147,6 +147,7 @@ OPERATIONS = frozenset(
         "email_delivery_configured",
         "send_email",
         "send_untenanted_email",
+        "undelivered_emails",
         "send_test_email",
         "raise_alert",
         "notify_pending_action",
@@ -278,6 +279,8 @@ class OutboxMessage(BaseModel):
     to: str
     language: str
     sender: Literal["send_email", "send_untenanted_email"]
+    # ``SendResult.email_id`` of this message.
+    id: str = ""
     tenant_id: str | None
     body: str = Field(repr=False)
     params: dict[str, str] = Field(repr=False)
@@ -472,8 +475,8 @@ _CSV_COLUMNS = (
 
 
 class FakeObservability:
-    """Implements ``AuditLog``, ``Email``, ``Alerts``, ``Notifications``, ``PlatformHealth`` and
-    ``Telemetry`` in memory, with the section 6 controls."""
+    """Implements ``AuditLog``, ``Email``, ``EmailOutcomes``, ``Alerts``, ``Notifications``,
+    ``PlatformHealth`` and ``Telemetry`` in memory, with the section 6 controls."""
 
     def __init__(
         self,
@@ -507,6 +510,7 @@ class FakeObservability:
         self._audit: dict[str | None, list[tuple[str, AuditEntry]]] = {}
         self._email_configured = False
         self._email_failing = False
+        self._undelivered: dict[str, str] = {}
         self._fail: dict[str, str] = {}
         self._health: dict[str, Any] = {
             "runners": {},
@@ -571,6 +575,10 @@ class FakeObservability:
 
     def fail_email_delivery(self) -> None:
         self._email_failing = True
+
+    def give_up_on(self, email_id: str, reason: str = "smtp_connect_failed") -> None:
+        """Mark a queued message as failed for good, as M13's last delivery attempt does."""
+        self._undelivered[email_id] = reason
 
     def _raise_if_told(self, operation: str) -> None:
         code = self._fail.pop(operation, None)
@@ -712,8 +720,10 @@ class FakeObservability:
         if not self._email_configured:
             return SendResult(status="not_configured")
         body = string.Template(text).safe_substitute(params)
+        email_id = new_id("eml")
         self.outbox.append(
             OutboxMessage(
+                id=email_id,
                 template=template,
                 to=to,
                 language=language,
@@ -723,7 +733,11 @@ class FakeObservability:
                 params=params,
             )
         )
-        return SendResult(status="queued")
+        return SendResult(status="queued", email_id=email_id)
+
+    async def undelivered_emails(self, ctx: TenantContext, email_ids: list[str]) -> dict[str, str]:
+        self._raise_if_told("undelivered_emails")
+        return {i: self._undelivered[i] for i in email_ids if i in self._undelivered}
 
     async def send_test_email(self, to: str) -> bool:
         """``testEmailDelivery`` (section 3)."""
