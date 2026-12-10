@@ -428,8 +428,10 @@ M05_CODES: tuple[tuple[str, int, str, str], ...] = (
     (
         "release.no_current_generation",
         404,
-        "This install has no recorded release yet. The server operator must finish the install or upgrade.",
-        "Esta instalación aún no tiene una versión registrada. El operador del servidor debe terminar la instalación o la actualización.",
+        "This install has no recorded release yet."
+        " The server operator must finish the install or upgrade.",
+        "Esta instalación aún no tiene una versión registrada."
+        " El operador del servidor debe terminar la instalación o la actualización.",
     ),
 )
 
