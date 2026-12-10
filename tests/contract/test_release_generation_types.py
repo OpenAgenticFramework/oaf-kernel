@@ -46,13 +46,17 @@ NEW = _minimal("sha256:" + "02" * 32)
 def test_get_engine_in_answers_from_the_set_it_is_given_not_from_the_environment(
     tmp_path, monkeypatch
 ) -> None:
-    """The process's loaded file names a different image; the set passed in wins, and nothing
-    reads the file (the env names a file that does not exist)."""
+    """The process's file names a different image and also the versions the set lacks; the set
+    passed in wins, a miss is refused rather than answered from the file, and with the env naming
+    a file that does not exist the lookup still answers."""
     other = tmp_path / "engines.json"
-    other.write_text(json.dumps({"engines": [NEW.model_dump(mode="json")]}))
+    extra = _minimal("sha256:" + "09" * 32).model_copy(update={"version": "9.9.9"})
+    other.write_text(
+        json.dumps({"engines": [NEW.model_dump(mode="json"), extra.model_dump(mode="json")]})
+    )
     monkeypatch.setenv(ENGINES_DESCRIPTOR_ENV, str(other))
     assert get_engine_in((OLD,), "minimal", "0.4.0").image_digest == OLD.image_digest
-    # A miss and an empty set are refused, never answered from the file, which would find it.
+    # A miss and an empty set are refused, never answered from the file, which holds both.
     for given in ((), (OLD,)):
         with pytest.raises(ApiError) as raised:
             get_engine_in(given, "minimal", "0.4.0" if not given else "9.9.9")
