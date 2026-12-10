@@ -180,12 +180,15 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueApprovalViewRequest,
     CatalogueImportView,
     ConnectionInfo,
+    CurrentReleaseGenerationQuery,
     GetConnection,
+    GetReleaseGeneration,
     McpServerRoute,
     McpServerRouteRequest,
     NeedsAttentionReported,
     PackageMounts,
     PackageMountsRequest,
+    ReleaseGeneration,
     ReportNeedsAttention,
     RequestTokenRefresh,
     RouteSpecs,
@@ -639,6 +642,23 @@ M05_EXPECTED: Expected = {
         frozenset({"run"}),
         True,
         ("connection.not_found", "connection.not_oauth"),
+        False,
+        DEFAULT,
+    ),
+    # OpenAgenticFramework#33 and #34: the run's own generation, and the current one.
+    "get_release_generation": (
+        frozenset({"runner", "orchestrator"}),
+        frozenset({"run"}),
+        False,
+        ("platform.internal",),
+        False,
+        DEFAULT,
+    ),
+    "current_release_generation": (
+        frozenset({"orchestrator"}),
+        frozenset({"run", "session", "api_key"}),
+        False,
+        ("platform.unavailable",),
         False,
         DEFAULT,
     ),
@@ -2595,6 +2615,10 @@ def test_each_operation_is_paired_with_its_own_models() -> None:
     assert tools["report_connection_needs_attention"].response_model is NeedsAttentionReported
     assert tools["request_token_refresh"].request_model is RequestTokenRefresh
     assert tools["request_token_refresh"].response_model is TokenRefreshOutcome
+    assert tools["get_release_generation"].request_model is GetReleaseGeneration
+    assert tools["get_release_generation"].response_model is ReleaseGeneration
+    assert tools["current_release_generation"].request_model is CurrentReleaseGenerationQuery
+    assert tools["current_release_generation"].response_model is ReleaseGeneration
 
     pairs = {
         "authorize": (AuthorizeRequest, Authorized),
