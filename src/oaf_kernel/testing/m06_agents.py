@@ -1565,7 +1565,7 @@ class M06AgentsSuite(ContractSuite):
 
     async def test_agent_errors_have_en_and_es(self, harness: M06Harness) -> None:
         en, es = load_messages("en"), load_messages("es")
-        assert len(ERROR_CODES) == 30
+        assert len(ERROR_CODES) == 31
         for code in ERROR_CODES:
             assert_known_code(code)
             assert en[code].strip() and es[code].strip() and en[code] != es[code], code

@@ -256,3 +256,16 @@ def test_quick_agent_engines_pins_only_quick_nodes() -> None:
         _frozen(nodes=[_node(), quick], quick_agent_engines={"missing": "0.3.0"})
     with pytest.raises(ValidationError):
         _frozen(nodes=[_node(), quick], quick_agent_engines={"summary": ""})
+
+
+def test_a_frozen_workflow_records_its_release_generation_and_omits_it_while_none() -> None:
+    """OpenAgenticFramework#34 (M08 point 1): as ``FrozenAgent``."""
+    base = _frozen()
+    assert base.release_generation is None
+    assert "release_generation" not in base.model_dump()
+    generation = "sha256:" + "cd" * 32
+    pinned = _frozen(release_generation=generation)
+    assert pinned.model_dump(mode="json")["release_generation"] == generation
+    assert FrozenWorkflow.model_validate_json(pinned.model_dump_json()) == pinned
+    with pytest.raises(ValidationError):
+        _frozen(release_generation="cd" * 32)

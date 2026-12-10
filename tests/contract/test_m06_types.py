@@ -667,7 +667,7 @@ def test_no_declared_operation_takes_a_tenant_id() -> None:
 
 
 def test_every_section_5_code_is_catalogued_with_its_status() -> None:
-    assert len(ERROR_CODES) == 30
+    assert len(ERROR_CODES) == 31
     for code, status in ERROR_CODES.items():
         assert_known_code(code)
         assert code.startswith(("agent.", "thread.", "knowledge.", "note.", "agent_test."))
@@ -799,3 +799,34 @@ def test_a_version_without_an_input_schema_is_frozen_without_the_field() -> None
     with pytest.raises(ValidationError):
         old_frozen.model_validate(dumped)
     assert FrozenAgent.model_validate(dumped) == declared
+
+
+def test_a_frozen_agent_records_its_release_generation_and_omits_it_while_none() -> None:
+    """OpenAgenticFramework#34 point 1: ``release_generation`` is left out while ``None``, so a
+    dependent on the kernel from before it still reads such a version; a version that names one
+    is refused by that dependent rather than misread, and a malformed id is refused here."""
+    from pydantic import create_model
+
+    old_frozen = create_model(
+        "OldFrozenAgent",
+        __config__=ConfigDict(frozen=True, extra="forbid"),
+        **{
+            name: (info.annotation, info)
+            for name, info in FrozenAgent.model_fields.items()
+            if name != "release_generation"
+        },
+    )
+    base = frozen()
+    assert base.release_generation is None
+    for dumped in (base.model_dump(), json.loads(base.model_dump_json())):
+        assert "release_generation" not in dumped
+        old_frozen.model_validate(dumped)
+    generation = "sha256:" + "ab" * 32
+    pinned = base.model_copy(update={"release_generation": generation})
+    dumped = pinned.model_dump(mode="json")
+    assert dumped["release_generation"] == generation
+    assert FrozenAgent.model_validate(dumped) == pinned
+    with pytest.raises(ValidationError):
+        old_frozen.model_validate(dumped)
+    with pytest.raises(ValidationError):
+        FrozenAgent.model_validate({**dumped, "release_generation": "sha256:short"})

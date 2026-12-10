@@ -172,6 +172,7 @@ ERROR_CODES: dict[str, int] = {
     "workflow.not_published": 409,
     "workflow.published_read_only": 409,  # answered by no operation since OpenAgenticFramework#597
     "workflow.change_needs_approval": 409,  # amended 2026-11-27, OpenAgenticFramework#597
+    "workflow.migration_refused": 409,  # amended 2026-12-10, OpenAgenticFramework#35
     "workflow.locked": 409,
     "workflow.lock_not_held": 409,
     "workflow.stale_draft": 412,
@@ -567,6 +568,14 @@ class FrozenWorkflow(BaseModel):
     expression_language_version: str = Field(min_length=1)  # ADR 0003 point 7
     workflow_image_version: str = Field(min_length=1)  # the one workflow box image (ADR 0004)
     content_hash: str = Field(min_length=1)
+    #: Amended 2026-12-09 (OpenAgenticFramework#34, ruling U6-11): the release generation this
+    #: was frozen against, ``sha256:<64 hex>``. Its runs use that generation's engine image and
+    #: ``oaf`` digests for as long as it can start. ``None`` exists only between the migration that
+    #: adds the column and the backfill; a store answers ``platform.internal`` for such a row rather
+    #: than serve it. Left out of a dump when ``None``, so a reader on an older kernel still reads.
+    release_generation: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _a_version_or_a_snapshot(self) -> Self:

@@ -170,6 +170,11 @@ SECTION_5: dict[str, tuple[int, str, str]] = {
         "This change needs a person's approval first.",
         "Este cambio necesita primero la aprobación de una persona.",
     ),
+    "workflow.migration_refused": (
+        409,
+        "This workflow cannot move to that release: something it uses is missing there.",
+        "Este flujo de trabajo no puede pasar a esa versión: falta algo que usa.",
+    ),
     "workflow.live_version_changed": (
         409,
         "The live version changed since this was asked for. Look at the new version and ask again.",
