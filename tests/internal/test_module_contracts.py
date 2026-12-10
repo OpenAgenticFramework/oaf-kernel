@@ -656,7 +656,7 @@ M05_EXPECTED: Expected = {
     ),
     "current_release_generation": (
         frozenset({"orchestrator"}),
-        frozenset({"run", "session", "api_key"}),
+        frozenset({"run", "session", "api_key", "delegation", "job"}),
         False,
         ("platform.unavailable",),
         False,

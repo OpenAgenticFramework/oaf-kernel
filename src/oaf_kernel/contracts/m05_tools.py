@@ -2092,7 +2092,7 @@ class ToolsInternalV1(Protocol):
 
     @operation(
         callers=frozenset({"orchestrator"}),
-        kinds=frozenset({"run", "session", "api_key"}),
+        kinds=frozenset({"run", "session", "api_key", "delegation", "job"}),
         mutating=False,
         errors=("platform.unavailable",),
         max_body_bytes=DEFAULT_MAX_BODY_BYTES,
@@ -2103,7 +2103,8 @@ class ToolsInternalV1(Protocol):
     ) -> ReleaseGeneration:
         """``ReleaseGenerations.current_release_generation`` (amended 2026-12-09,
         OpenAgenticFramework#33 and #34), for M9 at a run's first claim and at ``start_run``.
-        ``platform.unavailable`` when none is recorded."""
+        The kinds are ``start_run``'s: a trigger starts a run as ``job`` and a delegated start
+        arrives as ``delegation``. ``platform.unavailable`` when none is recorded."""
         ...
 
 
