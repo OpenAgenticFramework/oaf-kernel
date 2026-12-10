@@ -1892,3 +1892,18 @@ async def test_an_alert_job_start_needs_m08_wired_and_is_authorized_by_m1() -> N
     with pytest.raises(ApiError) as stopped:
         await FakeOrchestrator(identity, clock, workflows=workflows).start_run(job, start)
     assert stopped.value.code == "run.definition_not_published"
+
+
+async def test_the_fakes_generations_in_use_are_those_of_runs_not_yet_ended(
+    fake: FakeOrchestrator,
+) -> None:
+    """M09 *Amendments (2026-12-10, OpenAgenticFramework#35)*: a queued run's generation is in use,
+    a cancelled one's is not, and a run with none adds nothing."""
+    waiting, _ = await _queued(fake)
+    ended, ended_ctx = await _queued(fake, tenant="ten_planted_b")
+    await _queued(fake, tenant="ten_planted_c")
+    fake.plant_release_generation(waiting, "sha256:" + "a" * 64)
+    fake.plant_release_generation(ended, "sha256:" + "b" * 64)
+    await fake.cancel_run(ended_ctx, ended, "user_cancelled")
+
+    assert await fake.generations_in_use() == ["sha256:" + "a" * 64]

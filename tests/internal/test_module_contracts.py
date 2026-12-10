@@ -1292,6 +1292,8 @@ def test_a_contract_served_elsewhere_still_admits_api_where_its_table_says() -> 
             "list_run_steps",  # the run view's step rows (glue#356, oaf-kernel#223)
             # M6's and M8's write boundary reads the gate's change_risk (OpenAgenticFramework#597)
             "get_operation",
+            # M05's generation collection keeps what live runs name (OpenAgenticFramework#35)
+            "generations_in_use",
         }
     )
 

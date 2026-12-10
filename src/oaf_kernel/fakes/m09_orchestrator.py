@@ -331,6 +331,7 @@ OPERATIONS = frozenset(
         "read_events",
         "report_box_state",
         "claim_is_current",
+        "generations_in_use",
         "start_triggered_run",
         "get_triggered_run",
         "await_trigger_response",
@@ -467,6 +468,9 @@ class _Row:
     fencing: int = 0
     lease_expires_at: datetime | None = None
     claim_ctx: TenantContext | None = field(default=None, repr=False)
+    # Amended 2026-12-10 (OpenAgenticFramework#35): the run's release generation. The fake does
+    # not resolve one at start_run yet; a test plants it (``plant_release_generation``).
+    release_generation: str | None = None
     # The (provider_id, model_name) pairs the run's frozen definition pins; None until read.
     pinned_models: frozenset[tuple[str, str]] | None = None
     box_id: str | None = None
@@ -2189,6 +2193,20 @@ class FakeOrchestrator:
             and row.claim_ctx is not None
             and self.identity.credential_is_live(row.claim_ctx)
         )
+
+    async def generations_in_use(self) -> list[str]:
+        self._raise_if_told("generations_in_use")
+        return sorted(
+            {
+                row.release_generation
+                for row in self._rows.values()
+                if row.release_generation is not None and row.status not in TERMINAL
+            }
+        )
+
+    def plant_release_generation(self, run_id: str, generation: str) -> None:
+        """Test helper: record ``generation`` on a run, as M9 does at ``start_run``."""
+        self._rows[run_id].release_generation = generation
 
     # --- OperationLedger -----------------------------------------------------------------------
 
