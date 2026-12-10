@@ -445,7 +445,10 @@ class ReleaseGenerations(Protocol):
         ...
 
     async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
-        """The current generation; raises ``platform.unavailable`` when none is recorded."""
+        """The current generation; raises ``release.no_current_generation`` (404) when none is
+        recorded. That is a state, not an outage: before ``oaf-release-record`` has run there is
+        nothing current, and M9 starts the run without a generation. ``platform.unavailable`` stays
+        what it means everywhere else: no answer, try again (oaf-kernel#31)."""
         ...
 
     async def collect_release_generations(
@@ -2094,7 +2097,7 @@ class ToolsInternalV1(Protocol):
         callers=frozenset({"orchestrator"}),
         kinds=frozenset({"run", "session", "api_key", "delegation", "job"}),
         mutating=False,
-        errors=("platform.unavailable",),
+        errors=("release.no_current_generation",),
         max_body_bytes=DEFAULT_MAX_BODY_BYTES,
         returns_secret=False,
     )
@@ -2104,7 +2107,7 @@ class ToolsInternalV1(Protocol):
         """``ReleaseGenerations.current_release_generation`` (amended 2026-12-09,
         OpenAgenticFramework#33 and #34), for M9 at a run's first claim and at ``start_run``.
         The kinds are ``start_run``'s: a trigger starts a run as ``job`` and a delegated start
-        arrives as ``delegation``. ``platform.unavailable`` when none is recorded."""
+        arrives as ``delegation``. ``release.no_current_generation`` (404) when none is recorded."""
         ...
 
 

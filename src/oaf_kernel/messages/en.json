@@ -180,6 +180,7 @@
   "provider.unreachable": "The provider could not be reached. Check its address and try again.",
   "request.bad_cursor": "The pagination cursor is not valid.",
   "request.bad_id": "The identifier is not valid.",
+  "release.no_current_generation": "This install has no recorded release yet. The server operator must finish the install or upgrade.",
   "request.http_error": "The request could not be completed.",
   "request.idempotency_mismatch": "This idempotency key was already used with a different request.",
   "request.method_not_allowed": "This method is not allowed for the resource.",
