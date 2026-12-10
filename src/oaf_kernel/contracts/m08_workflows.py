@@ -570,9 +570,10 @@ class FrozenWorkflow(BaseModel):
     content_hash: str = Field(min_length=1)
     #: Amended 2026-12-09 (OpenAgenticFramework#34, ruling U6-11): the release generation this
     #: was frozen against, ``sha256:<64 hex>``. Its runs use that generation's engine image and
-    #: ``oaf`` digests for as long as it can start. ``None`` exists only between the migration that
-    #: adds the column and the backfill; a store answers ``platform.internal`` for such a row rather
-    #: than serve it. Left out of a dump when ``None``, so a reader on an older kernel still reads.
+    #: ``oaf`` digests for as long as it can start. In the real store ``None`` exists only between
+    #: the migration that adds the column and the backfill, and ``get_frozen`` answers
+    #: ``platform.internal`` for such a row rather than serve it; the kernel's fakes do not record a
+    #: generation yet. Left out of a dump when ``None``, so a reader on an older kernel still reads.
     release_generation: str | None = Field(
         default=None, pattern=r"^sha256:[0-9a-f]{64}$", exclude_if=lambda value: value is None
     )

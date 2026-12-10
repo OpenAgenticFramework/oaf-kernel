@@ -945,10 +945,11 @@ class RunPins(BaseModel):
     #: The values are not checked here: runs recorded before the amendment are still read.
     image_versions: dict[str, str]
     expression_language_version: str | None
-    #: Amended 2026-12-09 (OpenAgenticFramework#33, ruling U6-8): the release generation the run's
-    #: engine image and ``oaf`` package digests both come from. ``None`` only until the run's
-    #: generation is written. Left out of a dump when ``None``, so a reader pinned to a kernel from
-    #: before the field still reads such pins.
+    #: Amended 2026-12-09 (OpenAgenticFramework#33, ruling U6-8): the release generation the
+    #: run's engine image and ``oaf`` package digests both come from. In the real store ``None``
+    #: only until the run's generation is written; the kernel's fake does not record one yet. Left
+    #: out of a dump when ``None``, so a reader pinned to a kernel from before the field still reads
+    #: such pins.
     release_generation: str | None = Field(
         default=None, pattern=RELEASE_GENERATION_PATTERN, exclude_if=lambda value: value is None
     )

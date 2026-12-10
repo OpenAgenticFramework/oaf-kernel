@@ -11,7 +11,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from pydantic import ValidationError
+from pydantic import ConfigDict, ValidationError, create_model
 
 from oaf_kernel.contracts.m05_tools import (
     GenerationCollection,
@@ -52,6 +52,12 @@ def test_get_engine_in_answers_from_the_set_it_is_given_not_from_the_environment
     other.write_text(json.dumps({"engines": [NEW.model_dump(mode="json")]}))
     monkeypatch.setenv(ENGINES_DESCRIPTOR_ENV, str(other))
     assert get_engine_in((OLD,), "minimal", "0.4.0").image_digest == OLD.image_digest
+    # A miss and an empty set are refused, never answered from the file, which would find it.
+    for given in ((), (OLD,)):
+        with pytest.raises(ApiError) as raised:
+            get_engine_in(given, "minimal", "0.4.0" if not given else "9.9.9")
+        assert raised.value.code == "engine.not_found"
+    assert list_engines_in(()) == []
     monkeypatch.setenv(ENGINES_DESCRIPTOR_ENV, str(tmp_path / "missing.json"))
     assert get_engine_in((OLD,), "minimal", "0.4.0") is OLD
     assert list_engines_in((OLD,)) == [OLD]
@@ -160,13 +166,25 @@ def _pins(**overrides) -> RunPins:
 def test_run_pins_carry_the_generation_and_leave_it_out_while_none() -> None:
     """A dump with no generation is the dump an older kernel wrote, so a reader pinned to it,
     which forbids extra fields, still reads it."""
+    old_pins = create_model(
+        "OldRunPins",
+        __config__=ConfigDict(frozen=True, extra="forbid"),
+        **{
+            name: (info.annotation, info)
+            for name, info in RunPins.model_fields.items()
+            if name != "release_generation"
+        },
+    )
     unset = _pins()
     assert unset.release_generation is None
-    assert "release_generation" not in unset.model_dump()
-    assert "release_generation" not in json.loads(unset.model_dump_json())
+    for dumped in (unset.model_dump(), json.loads(unset.model_dump_json())):
+        assert "release_generation" not in dumped
+        old_pins.model_validate(dumped)
     pinned = _pins(release_generation=GEN_A)
     assert pinned.model_dump()["release_generation"] == GEN_A
     assert RunPins.model_validate_json(pinned.model_dump_json()) == pinned
+    with pytest.raises(ValidationError):
+        old_pins.model_validate(json.loads(pinned.model_dump_json()))
     with pytest.raises(ValidationError):
         _pins(release_generation="latest")
 
