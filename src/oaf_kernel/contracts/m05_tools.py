@@ -2086,8 +2086,8 @@ class ToolsInternalV1(Protocol):
         """``ReleaseGenerations.get_release_generation`` (amended 2026-12-09,
         OpenAgenticFramework#33 and #34): a stored generation by id, which M9 reads for a run's
         recorded generation at a claim after the first and M10 at ``start_box``. Any stored
-        generation is answered: it is installation data and holds no secret. ``platform.internal`` when it is not
-        stored."""
+        generation is answered: it is installation data and holds no secret.
+        ``platform.internal`` when it is not stored."""
         ...
 
     @operation(
