@@ -120,6 +120,8 @@ __all__ = [
     "CancelRunsOfRequest",
     "Cancelled",
     "ClaimCurrent",
+    "GenerationsInUseRequest",
+    "GenerationsInUseResponse",
     "ClaimIsCurrentRequest",
     "CompleteOperationRequest",
     "CompleteOperationResponse",
@@ -1994,6 +1996,16 @@ class Runs(Protocol):
         # Kinds: run (own run), session, api_key. Callers: oaf-runner, oaf-api (M18).
         ...
 
+    async def generations_in_use(self) -> list[str]:
+        """Every ``release_generation`` recorded on a run that is not succeeded, failed or
+        cancelled, sorted and each once (the contract's ``set[str]``, as a list so it has one
+        wire form) (amended 2026-12-10, OpenAgenticFramework#35, ruling U6-12). A queued, running,
+        waiting or paused run counts: its next claim reads its generation. For M05's collection,
+        which keeps every generation named here."""
+        # Kinds: none (installation-wide; the answer is generation digests only, no tenant data).
+        # Callers: oaf-api (M05).
+        ...
+
 
 class RunEvents(Protocol):
     async def append_events(
@@ -2485,6 +2497,20 @@ class ClaimIsCurrentRequest(BaseModel):
     fencing: int = Field(ge=1)
 
 
+class GenerationsInUseRequest(BaseModel):
+    """``generations_in_use`` takes nothing (amended 2026-12-10, OpenAgenticFramework#35)."""
+
+    model_config = _MODEL
+
+
+class GenerationsInUseResponse(BaseModel):
+    """The generations live runs name, sorted, each ``sha256:<64 hex>`` once."""
+
+    model_config = _MODEL
+
+    items: list[str]
+
+
 # Operation ledger
 
 
@@ -2787,7 +2813,8 @@ class OrchestratorInternalV1(Protocol):
     One method per row of section 2's declaration table, in its order; nothing else. ``callers``
     holds the **bare** service identity of ADR 0020 point 3, and only callers a section 2 Protocol
     comment names. ``kinds`` is section 2's per operation; ``kinds=None`` only for
-    ``queue_health`` and ``claim_is_current``, which answer no tenant data. The operator
+    ``queue_health``, ``claim_is_current`` and ``generations_in_use``, which answer no tenant
+    data. The operator
     run-settings operations take ``session`` and the implementation runs ``M01.require_operator``;
     they are never ``kinds=None``, which would drop the session check. The triggered operations
     admit only ``job``, from ``triggers``. ``errors`` is the operation's section 3 row plus
@@ -2972,6 +2999,21 @@ class OrchestratorInternalV1(Protocol):
         returns_secret=False,
     )
     async def claim_is_current(self, request: ClaimIsCurrentRequest) -> ClaimCurrent: ...
+
+    @operation(
+        callers=frozenset({"api"}),
+        kinds=None,  # installation-wide, generation digests only: no tenant credential or data
+        mutating=False,
+        errors=("auth.forbidden",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def generations_in_use(
+        self, request: GenerationsInUseRequest
+    ) -> GenerationsInUseResponse:
+        """``Runs.generations_in_use`` (amended 2026-12-10, OpenAgenticFramework#35): what M05's
+        ``collect_release_generations`` must keep for runs."""
+        ...
 
     # ------------------------------------------------------------ operation ledger
 

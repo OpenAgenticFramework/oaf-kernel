@@ -53,6 +53,7 @@ SECTION_2_METHODS: dict[str, frozenset[str]] = {
             "queue_health",
             "get_run_pins",
             "list_run_steps",  # amended 2026-11-19, glue#356 (oaf-kernel#223)
+            "generations_in_use",  # amended 2026-12-10, OpenAgenticFramework#35
         }
     ),
     "RunEvents": frozenset({"append_events", "read_events"}),
@@ -190,6 +191,7 @@ TABLE: dict[str, Row] = {
         ("run_operation.stale_fencing",),
     ),
     "claim_is_current": (frozenset({"runner"}), None, False, ()),
+    "generations_in_use": (frozenset({"api"}), None, False, ()),
     "begin_operation": (
         frozenset({"orchestrator"}),
         frozenset({R}),
@@ -349,7 +351,7 @@ OTHER_MODULE_CODES = {"tenant.not_found": "set_tenant_run_cap"}
 
 TRIGGERED = frozenset({"start_triggered_run", "get_triggered_run", "await_trigger_response"})
 OPERATOR_SETTINGS = frozenset({"set_default_run_cap", "set_tenant_run_cap"})
-NO_KIND = frozenset({"queue_health", "claim_is_current"})
+NO_KIND = frozenset({"queue_health", "claim_is_current", "generations_in_use"})
 
 # The same names ``tests/internal/test_module_contracts.py`` refuses; that file asserts the two
 # lists agree.
@@ -385,7 +387,7 @@ def test_every_section_2_method_is_a_declared_operation() -> None:
     assert set(_ops()) == section_2 == set(TABLE)
     # 29 through phase 3, plus the three step-work operations, plus list_run_steps (glue#356),
     # plus list_run_operations (oaf-kernel#253)
-    assert len(_ops()) == 34
+    assert len(_ops()) == 35
 
 
 @pytest.mark.parametrize("name", sorted(TABLE))
@@ -439,7 +441,8 @@ def test_triggered_runs_admit_only_job_from_triggers() -> None:
 
 
 def test_queue_health_and_claim_is_current_declare_no_kind() -> None:
-    """Exactly these two are ``kinds=None``: no tenant credential and no tenant data."""
+    """Exactly these three (``generations_in_use`` from 2026-12-10) are ``kinds=None``: no tenant
+    credential and no tenant data."""
     assert {name for name, op in _ops().items() if op.spec.kinds is None} == NO_KIND
     for name in NO_KIND:
         response = _ops()[name].response_model
