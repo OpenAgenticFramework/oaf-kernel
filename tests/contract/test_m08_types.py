@@ -8,6 +8,8 @@ credential kinds and refusals* and section 3 *Actions declared for M1* (P4S-6), 
 from the declaration.
 """
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -256,3 +258,31 @@ def test_quick_agent_engines_pins_only_quick_nodes() -> None:
         _frozen(nodes=[_node(), quick], quick_agent_engines={"missing": "0.3.0"})
     with pytest.raises(ValidationError):
         _frozen(nodes=[_node(), quick], quick_agent_engines={"summary": ""})
+
+
+def test_a_frozen_workflow_records_its_release_generation_and_omits_it_while_none() -> None:
+    """OpenAgenticFramework#34 (M08 point 1): as ``FrozenAgent``."""
+    from pydantic import ConfigDict, create_model
+
+    old_frozen = create_model(
+        "OldFrozenWorkflow",
+        __config__=ConfigDict(frozen=True, extra="forbid"),
+        **{
+            name: (info.annotation, info)
+            for name, info in FrozenWorkflow.model_fields.items()
+            if name != "release_generation"
+        },
+    )
+    base = _frozen()
+    assert base.release_generation is None
+    for dumped in (base.model_dump(), json.loads(base.model_dump_json())):
+        assert "release_generation" not in dumped
+        old_frozen.model_validate(dumped)
+    generation = "sha256:" + "cd" * 32
+    pinned = _frozen(release_generation=generation)
+    assert pinned.model_dump(mode="json")["release_generation"] == generation
+    assert FrozenWorkflow.model_validate_json(pinned.model_dump_json()) == pinned
+    with pytest.raises(ValidationError):
+        old_frozen.model_validate(json.loads(pinned.model_dump_json()))
+    with pytest.raises(ValidationError):
+        _frozen(release_generation="cd" * 32)

@@ -75,7 +75,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import ActionSpec, TargetRef
-from oaf_kernel.contracts.m07_engines import RUN_ID_PATTERN
+from oaf_kernel.contracts.m07_engines import RUN_ID_PATTERN, EngineDescriptor
 from oaf_kernel.contracts.m09_orchestrator import (
     CATALOGUE_IMPORT_OPERATION_ID,
     PackagePin,
@@ -196,6 +196,11 @@ __all__ = [
     "ToolSummary",
     "MAX_KEYWORDS",
     "DIGEST_PATTERN",
+    "GenerationCollection",
+    "KeepReason",
+    "KeptGeneration",
+    "PlatformPackage",
+    "ReleaseGeneration",
     "HOST_PATTERN",
     "ToolList",
     "ParameterIn",
@@ -364,6 +369,63 @@ DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
 MAX_KEYWORDS = 16
 MAX_KEYWORD_CHARS = 32
 _KEYWORD = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+
+
+# ---------------------------------------------------------------- release generations
+# Amended 2026-12-09 (OpenAgenticFramework#33, ruling U6-8) and 2026-12-10
+# (OpenAgenticFramework#35, ruling U6-12).
+
+
+class PlatformPackage(BaseModel):
+    """One platform package copy a release generation lists. A run's ``PackagePin`` for it is
+    ``package = "<publisher>/<name>"``, the version and the digest."""
+
+    model_config = _MODEL
+
+    publisher: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    identity_digest: str = Field(pattern=DIGEST_PATTERN)
+
+
+class ReleaseGeneration(BaseModel):
+    """One release's engine descriptors and ``oaf`` package digests together, under one id, as
+    ``oaf-release-record`` stored them. A stored generation never changes, so an engine version's
+    image cannot change under a run or a frozen version that names it.
+
+    The descriptors are a stored copy, not a cache of ``OAF_ENGINES_DESCRIPTOR``: the file holds
+    one release's descriptors, and a run on an older generation asks about a release whose file
+    this process never had."""
+
+    model_config = _MODEL
+
+    generation: str = Field(pattern=DIGEST_PATTERN)
+    engine_descriptors: tuple[EngineDescriptor, ...]
+    platform_packages: tuple[PlatformPackage, ...]
+    recorded_at: AwareDatetime
+
+
+#: Why a generation was kept by ``collect_release_generations``.
+KeepReason = Literal["current", "agent_version", "workflow_version", "test_snapshot", "run"]
+
+
+class KeptGeneration(BaseModel):
+    model_config = _MODEL
+
+    generation: str = Field(pattern=DIGEST_PATTERN)
+    reasons: tuple[KeepReason, ...] = Field(min_length=1)
+
+
+class GenerationCollection(BaseModel):
+    """What ``collect_release_generations`` deleted (or, with ``dry_run``, would delete), what it
+    kept and why, and every image digest the collected generations named that no remaining
+    generation names. Called only by ``oaf-admin collect-generations``."""
+
+    model_config = _MODEL
+
+    collected: tuple[str, ...]
+    kept: tuple[KeptGeneration, ...]
+    unreferenced_images: tuple[str, ...]
 
 
 class HttpParameter(BaseModel):

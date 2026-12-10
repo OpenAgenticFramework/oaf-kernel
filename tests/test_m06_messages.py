@@ -3,10 +3,10 @@
 
 """M06 (agents) error codes: contract section 5, every row, typed by hand.
 
-Section 5 lists thirty codes. The slice (oaf-kernel#118) added eight, slices 3 and 4 three
+Section 5 lists thirty-one codes. The slice (oaf-kernel#118) added eight, slices 3 and 4 three
 (S30-8), and P3-0c (oaf-kernel#28) the rest, so the table below is the whole of section 5 and the
 module's ``ERROR_CODES`` must equal it. OpenAgenticFramework#597 added
-``agent.change_needs_approval``.
+``agent.change_needs_approval`` and OpenAgenticFramework#35 ``agent.migration_refused``.
 """
 
 import pytest
@@ -38,6 +38,12 @@ M06_CODES: tuple[tuple[str, int, str, str], ...] = (
         409,
         "This change needs a person's approval first.",
         "Este cambio necesita primero la aprobación de una persona.",
+    ),
+    (
+        "agent.migration_refused",
+        409,
+        "This agent cannot move to that release: something it uses is missing there.",
+        "Este agente no puede pasar a esa versión: falta algo que usa.",
     ),
     (
         "agent.locked",
@@ -192,9 +198,9 @@ M06_CODES: tuple[tuple[str, int, str, str], ...] = (
 _IDS = [code for code, _, _, _ in M06_CODES]
 
 
-def test_the_table_has_the_thirty_section_5_codes_once_each():
-    assert len(_IDS) == 30
-    assert len(set(_IDS)) == 30
+def test_the_table_has_the_thirty_one_section_5_codes_once_each():
+    assert len(_IDS) == 31
+    assert len(set(_IDS)) == 31
 
 
 @pytest.mark.parametrize(("code", "status", "en", "es"), M06_CODES, ids=_IDS)

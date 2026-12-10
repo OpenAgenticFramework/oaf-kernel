@@ -169,6 +169,7 @@ ERROR_CODES: dict[str, int] = {
     "agent.allowed_host_invalid": 400,
     "agent.confirmation_required": 403,
     "agent.template_conflict": 409,
+    "agent.migration_refused": 409,  # amended 2026-12-10, OpenAgenticFramework#35
     "knowledge.set_not_found": 404,
     "knowledge.source_not_found": 404,
     "knowledge.set_immutable": 409,
@@ -467,6 +468,15 @@ class FrozenAgent(BaseModel):
     #: non-null value only once every reader is pinned to it (the contract's rollout order).
     input_schema: dict[str, Any] | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    #: Amended 2026-12-09 (OpenAgenticFramework#34, ruling U6-11): the release generation this
+    #: was frozen against, ``sha256:<64 hex>``. Its runs use that generation's engine image and
+    #: ``oaf`` digests for as long as it can start. In the real store ``None`` exists only between
+    #: the migration that adds the column and the backfill, and ``get_frozen`` answers
+    #: ``platform.internal`` for such a row rather than serve it; the kernel's fakes do not record a
+    #: generation yet. Left out of a dump when ``None``, so a reader on an older kernel still reads.
+    release_generation: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", exclude_if=lambda value: value is None
     )
     output_schema: dict[str, Any] | None = None
     limits: AgentLimits = AgentLimits()

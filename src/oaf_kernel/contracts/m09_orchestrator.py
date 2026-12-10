@@ -198,6 +198,7 @@ __all__ = [
     "RunInput",
     "RunInputAck",
     "RunKind",
+    "RELEASE_GENERATION_PATTERN",
     "RunPins",
     "RunSettings",
     "RunSettingsApi",
@@ -929,13 +930,29 @@ class RunSummary(BaseModel):
     ended_at: AwareDatetime | None
 
 
+#: A release generation's id (M05 *Amendments (2026-12-09, OpenAgenticFramework#33)*).
+RELEASE_GENERATION_PATTERN = r"^sha256:[0-9a-f]{64}$"
+
+
 class RunPins(BaseModel):
     model_config = _MODEL
 
     definition: DefinitionRef
     packages: list[PackagePin]
+    #: Amended 2026-12-09 (OpenAgenticFramework#33): each key is the box the run starts
+    #: (``<engine_id>@<engine version>`` for an engine box, the piece name for the workflow and
+    #: diagnostic images), each value that image's digest. Empty for a run that starts no box.
+    #: The values are not checked here: runs recorded before the amendment are still read.
     image_versions: dict[str, str]
     expression_language_version: str | None
+    #: Amended 2026-12-09 (OpenAgenticFramework#33, ruling U6-8): the release generation the
+    #: run's engine image and ``oaf`` package digests both come from. In the real store ``None``
+    #: only until the run's generation is written; the kernel's fake does not record one yet. Left
+    #: out of a dump when ``None``, so a reader pinned to a kernel from before the field still reads
+    #: such pins.
+    release_generation: str | None = Field(
+        default=None, pattern=RELEASE_GENERATION_PATTERN, exclude_if=lambda value: value is None
+    )
 
 
 class RunInput(BaseModel):

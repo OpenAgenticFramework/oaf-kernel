@@ -42,7 +42,7 @@ import json
 import os
 import posixpath
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol, Self
@@ -106,8 +106,11 @@ __all__ = [
     "Usage",
     "cap_conversation",
     "conversation_bytes",
+    "DescriptorSet",
     "get_engine",
+    "get_engine_in",
     "list_engines",
+    "list_engines_in",
     "run_branch",
     "validate_settings",
 ]
@@ -746,6 +749,31 @@ def get_engine(
         status=ERROR_CODES["engine.not_found"],
         details={"engine": engine_id, "engine_version": version},
     )
+
+
+#: One release generation's descriptors, in the order stored (amended 2026-12-09,
+#: OpenAgenticFramework#33, ruling U6-8). The caller passes the set rather than a generation id,
+#: because M07 reads no database and owns no table.
+DescriptorSet = Sequence[EngineDescriptor]
+
+
+def list_engines_in(descriptors: DescriptorSet) -> list[EngineDescriptor]:
+    """Every engine and version of that generation, in its stored order.
+
+    Pure: it reads nothing but ``descriptors``, never ``OAF_ENGINES_DESCRIPTOR``. Anything resolved
+    for a run uses this form with the run's own generation, so a run on an older generation gets
+    that generation's engines even though the process loaded a newer release's file.
+    """
+    return list(descriptors)
+
+
+def get_engine_in(descriptors: DescriptorSet, engine_id: str, version: str) -> EngineDescriptor:
+    """One descriptor from that generation; raises ``engine.not_found``.
+
+    The same answer and the same refusal as ``get_engine``, and also pure. Two generations may give
+    one engine version two images; the one asked about is the one whose descriptors are passed.
+    """
+    return get_engine(descriptors, engine_id, version)
 
 
 def validate_settings(
