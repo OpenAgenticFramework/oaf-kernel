@@ -424,6 +424,13 @@ M05_CODES: tuple[tuple[str, int, str, str], ...] = (
         "That publisher is not approved on this installation.",
         "Ese editor no está aprobado en esta instalación.",
     ),
+    # oaf-kernel#31: nothing recorded yet is a state, not an outage.
+    (
+        "release.no_current_generation",
+        404,
+        "This install has no recorded release yet. The server operator must finish the install or upgrade.",
+        "Esta instalación aún no tiene una versión registrada. El operador del servidor debe terminar la instalación o la actualización.",
+    ),
 )
 
 _IDS = [code for code, _, _, _ in M05_CODES]
@@ -450,7 +457,7 @@ VERIFIER = {
 
 
 def test_the_table_has_every_section_5_code_once():
-    assert len(_IDS) == len(set(_IDS)) == 67
+    assert len(_IDS) == len(set(_IDS)) == 68
     assert S10_7_M05 <= set(_IDS)
     assert VERIFIER <= set(_IDS)
     assert "github.review_failed" in _IDS  # S30-8

@@ -304,6 +304,9 @@ ERROR_CODES: dict[str, int] = {
     "trust.root_not_found": 404,
     "trust.root_already_pinned": 409,
     "trust.publisher_not_found": 404,
+    # oaf-kernel#31: current_release_generation when nothing is recorded yet. A state, not an
+    # outage, so not platform.unavailable.
+    "release.no_current_generation": 404,
 }
 
 ToolEffect = Literal["read", "write_act"]
