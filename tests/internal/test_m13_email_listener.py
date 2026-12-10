@@ -220,7 +220,8 @@ async def test_the_listener_serves_all_three_email_operations(
     assert configured.json() == {"configured": True}
     assert queued.status_code == 200, queued.text
     assert untenanted.status_code == 200, untenanted.text
-    assert queued.json() == untenanted.json() == {"status": "queued"}
+    # The stub queues no row, so it has no id to give: the field is there, null (added 2026-12-09).
+    assert queued.json() == untenanted.json() == {"status": "queued", "email_id": None}
     assert impl.calls == ["email_delivery_configured", "send_email", "send_untenanted_email"]
 
 
