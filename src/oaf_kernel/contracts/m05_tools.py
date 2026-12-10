@@ -201,6 +201,9 @@ __all__ = [
     "KeptGeneration",
     "PlatformPackage",
     "ReleaseGeneration",
+    "ReleaseGenerations",
+    "GetReleaseGeneration",
+    "CurrentReleaseGenerationQuery",
     "HOST_PATTERN",
     "ToolList",
     "ParameterIn",
@@ -426,6 +429,31 @@ class GenerationCollection(BaseModel):
     collected: tuple[str, ...]
     kept: tuple[KeptGeneration, ...]
     unreferenced_images: tuple[str, ...]
+
+
+class ReleaseGenerations(Protocol):
+    """The generation reads and the collection, in process (M05 *Amendments (2026-12-09,
+    OpenAgenticFramework#33)* point 5, *(2026-12-10, OpenAgenticFramework#35)* point 2). Served by
+    ``oaf-api``. Over ``ToolsInternalV1``, ``oaf-orchestrator`` reaches both reads and
+    ``oaf-runner`` only ``get_release_generation``."""
+
+    async def get_release_generation(
+        self, ctx: TenantContext, generation: str
+    ) -> ReleaseGeneration:
+        """One stored generation; raises ``platform.internal`` when it is not stored. A caller
+        names a generation something recorded, so a missing one is a bug, not a state."""
+        ...
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
+        """The current generation; raises ``platform.unavailable`` when none is recorded."""
+        ...
+
+    async def collect_release_generations(
+        self, ctx: TenantContext, *, dry_run: bool
+    ) -> GenerationCollection:
+        """Delete every generation nothing resolves against; with ``dry_run``, only say which.
+        Called by ``oaf-admin collect-generations`` only."""
+        ...
 
 
 class HttpParameter(BaseModel):
@@ -1707,6 +1735,20 @@ class TrustPolicyQuery(BaseModel):
     model_config = _MODEL
 
 
+class GetReleaseGeneration(BaseModel):
+    """``get_release_generation``'s arguments without ``ctx``."""
+
+    model_config = _MODEL
+
+    generation: str = Field(pattern=DIGEST_PATTERN)
+
+
+class CurrentReleaseGenerationQuery(BaseModel):
+    """``current_release_generation`` takes nothing but the caller's credential."""
+
+    model_config = _MODEL
+
+
 #: An imported MCP server's id (oaf-api#473): its tools are ``<server id>.<name>``, and its broker
 #: route is named by it (``OAF_ROUTE_MCPS_<ID>``, oaf-box#27, oaf-runner#77).
 MCP_SERVER_ID_PATTERN = r"mcps_[0-9a-f]{32}"
@@ -2030,6 +2072,38 @@ class ToolsInternalV1(Protocol):
         connection already ``needs_attention`` answers ``failed`` (``needs_attention``) with no
         provider call and no second mark; a refresh the provider refuses marks
         ``refresh_failed``, emits the event and answers ``failed``. Never returns a token."""
+        ...
+
+    @operation(
+        callers=frozenset({"runner", "orchestrator"}),
+        kinds=frozenset({"run"}),
+        mutating=False,
+        errors=("platform.internal",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def get_release_generation(self, request: GetReleaseGeneration) -> ReleaseGeneration:
+        """``ReleaseGenerations.get_release_generation`` (amended 2026-12-09,
+        OpenAgenticFramework#33 and #34): a stored generation by id, which M9 reads for a run's
+        recorded generation at a claim after the first and M10 at ``start_box``. Any stored
+        generation is answered: it is installation data and holds no secret.
+        ``platform.internal`` when it is not stored."""
+        ...
+
+    @operation(
+        callers=frozenset({"orchestrator"}),
+        kinds=frozenset({"run", "session", "api_key"}),
+        mutating=False,
+        errors=("platform.unavailable",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def current_release_generation(
+        self, request: CurrentReleaseGenerationQuery
+    ) -> ReleaseGeneration:
+        """``ReleaseGenerations.current_release_generation`` (amended 2026-12-09,
+        OpenAgenticFramework#33 and #34), for M9 at a run's first claim and at ``start_run``.
+        ``platform.unavailable`` when none is recorded."""
         ...
 
 

@@ -2590,8 +2590,9 @@ class FakeToolsInternal:
     watcher poll, for its watcher's connection only. ``describe_tool`` (oaf-engines#30) is
     ``FakeTools.describe_tool`` under the bound context. ``report_connection_needs_attention``
     and ``request_token_refresh`` (oaf-runner#5) admit a ``run`` credential only, for a connection
-    its run is bound to. ``get_connection`` and ``route_specs`` are not served here; a test
-    mounting the whole declaration supplies them itself.
+    its run is bound to. ``get_connection``, ``route_specs``, ``get_release_generation`` and
+    ``current_release_generation`` are not served here; a test mounting the whole declaration
+    supplies them itself.
     """
 
     def __init__(self, tools: FakeTools, run_pins: RunPinsReader) -> None:
