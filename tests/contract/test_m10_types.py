@@ -1129,7 +1129,7 @@ def test_health_and_backend_protocols_have_the_section_2_operations() -> None:
     def operations(protocol: type) -> set[str]:
         return {n for n in vars(protocol) if not n.startswith("_")}
 
-    assert operations(RunnerHealth) == {"runner_check", "capacity"}
+    assert operations(RunnerHealth) == {"runner_check", "capacity", "running_images"}
     assert operations(RunnerBackend) == {
         "create_network",
         "create_box",
@@ -1140,6 +1140,8 @@ def test_health_and_backend_protocols_have_the_section_2_operations() -> None:
     # No tenant: the health operations take no context (section 2, *Health (no tenant)*).
     for name in ("runner_check", "capacity"):
         assert list(inspect.signature(getattr(RunnerHealth, name)).parameters) == ["self"]
+    # running_images takes the digests to look for, still no context.
+    assert list(inspect.signature(RunnerHealth.running_images).parameters) == ["self", "query"]
     assert not hasattr(m10_runner, "RemoteRunners")  # phase 6 (ruling G1)
 
 
@@ -1636,3 +1638,60 @@ def test_begin_input_request_is_strict() -> None:
     ):
         with pytest.raises(ValidationError):
             BeginInputRequest.model_validate({**good, **bad})
+
+
+_DIGEST = "sha256:" + "a" * 64
+
+
+def test_running_images_query_takes_digests_only_and_at_most_64() -> None:
+    from oaf_kernel.contracts.m10_runner import MAX_IMAGE_QUERIES, RunningImagesQuery
+
+    assert RunningImagesQuery.model_validate({}).images == []
+    assert RunningImagesQuery(images=[_DIGEST]).images == [_DIGEST]
+    assert MAX_IMAGE_QUERIES == 64
+    RunningImagesQuery(images=[_DIGEST] * MAX_IMAGE_QUERIES)
+    for bad in (
+        [_DIGEST] * (MAX_IMAGE_QUERIES + 1),
+        ["ghcr.io/x/oaf-api@" + _DIGEST],
+        ["sha256:" + "A" * 64],
+        ["sha256:" + "a" * 63],
+        ["a" * 64],
+    ):
+        with pytest.raises(ValidationError):
+            RunningImagesQuery(images=bad)
+    with pytest.raises(ValidationError):
+        RunningImagesQuery.model_validate({"images": [], "service": "api"})
+
+
+def test_a_running_service_is_a_compose_name_and_its_image_digests() -> None:
+    from oaf_kernel.contracts.m10_runner import RunningService
+
+    running = RunningService(service="api-internal", digests=[_DIGEST])
+    assert (running.service, running.digests) == ("api-internal", [_DIGEST])
+    for bad in (
+        {"service": "", "digests": [_DIGEST]},
+        {"service": "-api", "digests": [_DIGEST]},
+        {"service": "api/x", "digests": [_DIGEST]},
+        {"service": "a" * 64, "digests": [_DIGEST]},
+        {"service": "api", "digests": []},
+        {"service": "api", "digests": ["ghcr.io/x@" + _DIGEST]},
+        {"service": "api", "digests": [_DIGEST], "image": "ghcr.io/x"},
+    ):
+        with pytest.raises(ValidationError):
+            RunningService.model_validate(bad)
+
+
+def test_running_images_answer_is_services_and_host_presence() -> None:
+    from oaf_kernel.contracts.m10_runner import HostImage, RunningImages, RunningService
+
+    answer = RunningImages(
+        services=[RunningService(service="api", digests=[_DIGEST])],
+        images=[HostImage(digest=_DIGEST, present=True)],
+    )
+    assert RunningImages.model_validate(answer.model_dump(mode="json")) == answer
+    with pytest.raises(ValidationError):
+        HostImage.model_validate({"digest": _DIGEST, "present": "true"})
+    with pytest.raises(ValidationError):
+        HostImage.model_validate({"digest": "busybox:1.36", "present": True})
+    with pytest.raises(ValidationError):
+        RunningImages.model_validate({"services": [], "images": [], "host": "x"})

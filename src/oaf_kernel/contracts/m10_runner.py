@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Se
 from datetime import datetime
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Any, Literal, NamedTuple, Protocol, get_args
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args
 from urllib.parse import urljoin, urlsplit
 
 from pydantic import (
@@ -140,7 +140,10 @@ __all__ = [
     "FETCH_ROUTE_OWNERS",
     "FetchRouteKind",
     "NO_REDIRECT_ROUTE_KINDS",
+    "HostImage",
+    "IMAGE_DIGEST_PATTERN",
     "Limits",
+    "MAX_IMAGE_QUERIES",
     "NetworkHandle",
     "OAUTH_EXCHANGE_MAX_BODY_BYTES",
     "OAUTH_EXCHANGE_MAX_REQUEST_BODY_BYTES",
@@ -158,6 +161,9 @@ __all__ = [
     "RunnerInternalV1",
     "RunnerProblem",
     "RunnerProblemCode",
+    "RunningImages",
+    "RunningImagesQuery",
+    "RunningService",
     "SnapshotWorkspaceRequest",
     "StopBoxRequest",
     "WORKSPACE_SNAPSHOT_DIGEST_PATTERN",
@@ -1798,8 +1804,53 @@ class RunnerCapacity(BaseModel):
     installation_wide_egress_entries: int = _COUNT  # R30
 
 
+#: An image digest as the engine names it: the registry's manifest digest or the local image id.
+IMAGE_DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
+#: The most image digests one ``running_images`` call may ask about. A release pins about a dozen.
+MAX_IMAGE_QUERIES = 64
+
+_ImageDigest = Annotated[str, Field(pattern=IMAGE_DIGEST_PATTERN)]
+
+
+class RunningImagesQuery(BaseModel):
+    """The image digests to look for on the host: the box and engine images the release pins."""
+
+    model_config = _MODEL
+
+    images: list[_ImageDigest] = Field(default_factory=list, max_length=MAX_IMAGE_QUERIES)
+
+
+class RunningService(BaseModel):
+    """One running container of the runner's own compose project: its service name and every
+    digest its image is known by (repository digests and the image id). Nothing else about the
+    container is carried. A service scaled to several containers has one entry per container."""
+
+    model_config = _MODEL
+
+    service: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
+    digests: list[_ImageDigest] = Field(min_length=1, max_length=MAX_IMAGE_QUERIES)
+
+
+class HostImage(BaseModel):
+    """Whether an asked digest names an image the host holds."""
+
+    model_config = _MODEL
+
+    digest: _ImageDigest
+    present: bool = Field(strict=True)
+
+
+class RunningImages(BaseModel):
+    """What runs and what is on the host, by digest (platform health, versions)."""
+
+    model_config = _MODEL
+
+    services: list[RunningService]
+    images: list[HostImage] = Field(max_length=MAX_IMAGE_QUERIES)
+
+
 class RunnerHealth(Protocol):
-    """No tenant: neither operation takes a context or returns tenant data."""
+    """No tenant: no operation takes a context or returns tenant data."""
 
     async def runner_check(self) -> RunnerCheck:
         """Start a test box and report that isolation works, or exactly what is missing (first-run
@@ -1810,6 +1861,13 @@ class RunnerHealth(Protocol):
         """Boxes running, capacity and failing boxes, and the number of installation-wide egress
         allowlist entries (R30), as counts with no tenant data (platform health).
         Kinds: none. Callers: oaf-api (M13)."""
+        ...
+
+    async def running_images(self, query: RunningImagesQuery) -> RunningImages:
+        """For each running container of the runner's own compose project, its service name and
+        the digests of its image, and for each digest in ``query`` whether the host holds that
+        image (platform health, versions). The project is read from the runner's own container,
+        never from a name pattern. Kinds: none. Callers: oaf-api (M13)."""
         ...
 
 
