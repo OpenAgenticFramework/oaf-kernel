@@ -1823,12 +1823,14 @@ class RunningImagesQuery(BaseModel):
 class RunningService(BaseModel):
     """One running container of the runner's own compose project: its service name and every
     digest its image is known by (repository digests and the image id). Nothing else about the
-    container is carried. A service scaled to several containers has one entry per container."""
+    container is carried. A service scaled to several containers has one entry per container.
+    ``digests`` is empty when the engine names its image by no digest: the container is still
+    listed, so the list is never silently incomplete, and a caller must not read it as a match."""
 
     model_config = _MODEL
 
     service: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
-    digests: list[_ImageDigest] = Field(min_length=1, max_length=MAX_IMAGE_QUERIES)
+    digests: list[_ImageDigest] = Field(max_length=MAX_IMAGE_QUERIES)
 
 
 class HostImage(BaseModel):

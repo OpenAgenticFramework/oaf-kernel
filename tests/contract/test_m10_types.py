@@ -1668,12 +1668,13 @@ def test_a_running_service_is_a_compose_name_and_its_image_digests() -> None:
 
     running = RunningService(service="api-internal", digests=[_DIGEST])
     assert (running.service, running.digests) == ("api-internal", [_DIGEST])
+    # An image the engine names by no digest is still listed, with no digest.
+    assert RunningService(service="ui", digests=[]).digests == []
     for bad in (
         {"service": "", "digests": [_DIGEST]},
         {"service": "-api", "digests": [_DIGEST]},
         {"service": "api/x", "digests": [_DIGEST]},
         {"service": "a" * 64, "digests": [_DIGEST]},
-        {"service": "api", "digests": []},
         {"service": "api", "digests": ["ghcr.io/x@" + _DIGEST]},
         {"service": "api", "digests": [_DIGEST], "image": "ghcr.io/x"},
     ):
