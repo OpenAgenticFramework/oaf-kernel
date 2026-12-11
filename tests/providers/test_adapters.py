@@ -9,12 +9,22 @@ recorded-shape responses. The suite's own ``REAL_ONLY`` marking means
 a fake has no URL to check.
 """
 
+import json
+
 import pytest
 from pydantic import SecretStr
 
 from oaf_kernel.errors import ApiError
 from oaf_kernel.providers.registry import ADAPTERS, adapter_for, adapter_for_kind
-from oaf_kernel.providers.types import PROTOCOL_BY_KIND, ChatResponse, Message, TextPart
+from oaf_kernel.providers.types import (
+    PROTOCOL_BY_KIND,
+    ChatRequest,
+    ChatResponse,
+    Message,
+    TextDelta,
+    TextPart,
+    ToolSpec,
+)
 from oaf_kernel.testing.m04_llm_provider import M04LLMProviderSuite
 from providers.conftest import PROTOCOLS, minimal_request
 from providers.harness import (
@@ -26,7 +36,7 @@ from providers.harness import (
     bedrock_forwarder,
     rewriting_client,
 )
-from providers.replay import ReplayServer
+from providers.replay import Refusal, ReplayServer
 
 
 def _answer() -> ChatResponse:
@@ -174,3 +184,82 @@ def test_a_missing_base_url_is_refused_rather_than_defaulted(protocol: str) -> N
 def test_unused_helpers_are_importable() -> None:
     """The harness helpers the suite classes do not touch are still exercised by name."""
     assert callable(rewriting_client) and callable(bedrock_forwarder)
+
+
+# --- a model that reasons by default, asked to use tools (oaf-kernel#38) ---------------------
+
+_REASONING_WITH_TOOLS = (
+    b'{"error": {"message": "Function tools with reasoning_effort are not supported for '
+    b"gpt-5.6-terra in /v1/chat/completions. To use function tools, use /v1/responses or set "
+    b'reasoning_effort to \'none\'.", "type": "invalid_request_error", '
+    b'"param": "reasoning_effort", "code": null}}'
+)
+
+
+def _with_tool(**fields: object) -> ChatRequest:
+    tool = ToolSpec(name="look", parameters={"type": "object", "properties": {}})
+    return minimal_request().model_copy(update={"tools": [tool], **fields})
+
+
+def _sent(server: ReplayServer) -> list[dict[str, object]]:
+    return [json.loads(body) for body in server.bodies if body]
+
+
+async def test_openai_retries_once_with_no_reasoning_when_the_model_reasons_by_default(
+    replay_factory: list[ReplayServer],
+) -> None:
+    server = ReplayServer("openai_chat", [Refusal(400, body=_REASONING_WITH_TOOLS), _answer()])
+    replay_factory.append(server)
+    adapter = adapter_for("openai_chat", server.url, SecretStr("brk_x"))
+    answer = await adapter.chat(_with_tool())
+    assert answer.message.parts == [TextPart(text="hi")]
+    sent = _sent(server)
+    assert len(sent) == 2, sent
+    assert "reasoning_effort" not in sent[0]
+    assert sent[1]["reasoning_effort"] == "none"
+    assert sent[1]["tools"] == sent[0]["tools"]
+
+
+async def test_openai_stream_retries_once_with_no_reasoning(
+    replay_factory: list[ReplayServer],
+) -> None:
+    server = ReplayServer(
+        "openai_chat", [Refusal(400, body=_REASONING_WITH_TOOLS), [TextDelta(text="hi")]]
+    )
+    replay_factory.append(server)
+    adapter = adapter_for("openai_chat", server.url, SecretStr("brk_x"))
+    events = [event async for event in adapter.stream_chat(_with_tool())]
+    assert TextDelta(text="hi") in events, events
+    sent = _sent(server)
+    assert len(sent) == 2, sent
+    assert sent[1]["reasoning_effort"] == "none"
+    assert sent[1]["stream"] is True
+
+
+@pytest.mark.parametrize(
+    "request_fields",
+    [
+        pytest.param({"reasoning": "high"}, id="the caller asked for a mode"),
+        pytest.param({"tools": []}, id="no tools"),
+    ],
+)
+async def test_openai_keeps_the_refusal_when_the_retry_does_not_apply(
+    request_fields: dict[str, object], replay_factory: list[ReplayServer]
+) -> None:
+    server = ReplayServer("openai_chat", [Refusal(400, body=_REASONING_WITH_TOOLS), _answer()])
+    replay_factory.append(server)
+    adapter = adapter_for("openai_chat", server.url, SecretStr("brk_x"))
+    with pytest.raises(ApiError) as caught:
+        await adapter.chat(_with_tool(**request_fields))
+    assert caught.value.status == 400
+    assert len(_sent(server)) == 1
+
+
+async def test_openai_keeps_another_400(replay_factory: list[ReplayServer]) -> None:
+    other = b'{"error": {"message": "Unknown parameter: foo.", "type": "invalid_request_error"}}'
+    server = ReplayServer("openai_chat", [Refusal(400, body=other), _answer()])
+    replay_factory.append(server)
+    adapter = adapter_for("openai_chat", server.url, SecretStr("brk_x"))
+    with pytest.raises(ApiError):
+        await adapter.chat(_with_tool())
+    assert len(_sent(server)) == 1

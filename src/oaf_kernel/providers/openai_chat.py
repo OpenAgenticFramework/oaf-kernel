@@ -184,6 +184,27 @@ def encode_request(req: ChatRequest) -> dict[str, Any]:
     return body
 
 
+def refused_default_reasoning(exc: Exception, req: ChatRequest) -> bool:
+    """Whether a 400 is the provider refusing tools beside a reasoning mode nobody asked for.
+
+    Some OpenAI models reason by default, and Chat Completions refuses function tools together
+    with ``reasoning_effort`` for them (measured 11 Dec 2026 on gpt-5.6-terra and gpt-5.6-sol:
+    *"Function tools with reasoning_effort are not supported ... set reasoning_effort to
+    'none'"*). Nothing here sent a mode: the model chose one. So the call is sent once more with
+    ``reasoning_effort: "none"``, which is what the provider asks for.
+
+    Only that refusal qualifies. A request that asked for a mode keeps the refusal, because
+    turning the caller's choice off without saying so would be a silent change. Sending ``"none"``
+    up front is not an option either: older models refuse the field altogether.
+    """
+    if req.reasoning is not None or not req.tools:
+        return False
+    if not isinstance(exc, ApiError) or exc.status != 400:
+        return False
+    said = str(exc.details.get("provider_message", ""))
+    return "reasoning_effort" in said and "'none'" in said
+
+
 def _usage(usage: Any) -> tuple[int | None, int | None, int | None]:
     """Input, output and cached tokens as reported. A field the provider omitted stays ``None``
     (ADR 0001 rule 7): an absent count is not a zero, and it is never derived from the text."""
@@ -356,17 +377,35 @@ class OpenAIChatAdapter(HttpLLMAdapter):
     # --- the wire ----------------------------------------------------------------------------
 
     async def _send_chat(self, req: ChatRequest) -> ChatResponse:
-        payload = await self.guard(self._client.chat.completions.create(**encode_request(req)))
+        body = encode_request(req)
+        refused: Exception | None = None
+        try:
+            payload = await self.guard(self._client.chat.completions.create(**body))
+        except ApiError as exc:
+            if not refused_default_reasoning(exc, req):
+                raise
+            refused = exc
+        if refused is not None:
+            payload = await self.guard(
+                self._client.chat.completions.create(**body, reasoning_effort="none")
+            )
         return decode_response(payload)
 
     async def _send_stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         decoder = _StreamDecoder()
         # ADR 0001 rule 7: a stream always asks for usage, or the broker has none to record.
-        stream = await self.guard(
-            self._client.chat.completions.create(
-                **encode_request(req), stream=True, stream_options={"include_usage": True}
+        body = {**encode_request(req), "stream": True, "stream_options": {"include_usage": True}}
+        refused: Exception | None = None
+        try:
+            stream = await self.guard(self._client.chat.completions.create(**body))
+        except ApiError as exc:
+            if not refused_default_reasoning(exc, req):
+                raise
+            refused = exc
+        if refused is not None:
+            stream = await self.guard(
+                self._client.chat.completions.create(**body, reasoning_effort="none")
             )
-        )
         # The raise is after the handler for the reason ``guard`` documents: inside it,
         # ``__context__`` would keep the vendor exception, which holds the credential.
         failure: Exception | None = None
