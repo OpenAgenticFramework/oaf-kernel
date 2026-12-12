@@ -186,6 +186,10 @@ __all__ = [
     "ToolCall",
     "ToolCatalogue",
     "ToolDescriptor",
+    "DescribeToolsRequest",
+    "DescribedTool",
+    "DescribedTools",
+    "MAX_DESCRIBE_TOOLS",
     "ToolEffect",
     "ToolError",
     "ToolQuery",
@@ -1702,6 +1706,45 @@ class TokenRefreshOutcome(BaseModel):
         return self
 
 
+#: One ``describe_tools`` names at most this many tools; a caller with more asks in parts.
+MAX_DESCRIBE_TOOLS = 128
+
+
+class DescribeToolsRequest(BaseModel):
+    """``describe_tools``' arguments: the tool versions to describe, answered in this order.
+    A ref may repeat; each is answered as it stands."""
+
+    model_config = _MODEL
+
+    refs: list[ToolRef] = Field(min_length=1, max_length=MAX_DESCRIBE_TOOLS)
+
+
+class DescribedTool(BaseModel):
+    """One ref's answer in ``describe_tools``: the descriptor ``describe_tool`` would have
+    answered for it, or the code it would have refused it with. Exactly one of the two."""
+
+    model_config = _MODEL
+
+    descriptor: ToolDescriptor | None = None
+    error: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one_answer(self) -> Self:
+        if (self.descriptor is None) == (self.error is None):
+            raise ValueError("a described tool is a descriptor or an error code, exactly one")
+        if self.error is not None:
+            assert_known_code(self.error)  # UnknownErrorCode is a ValueError
+        return self
+
+
+class DescribedTools(BaseModel):
+    """``describe_tools``' answer: one ``DescribedTool`` per ref asked, in the order asked."""
+
+    model_config = _MODEL
+
+    results: list[DescribedTool]
+
+
 #: One ``package_mounts`` names at most this many packages: what one run's version may pin.
 MAX_RUN_PACKAGES = 64
 
@@ -1892,6 +1935,9 @@ class ToolsInternalV1(Protocol):
 
     ``describe_tool`` (oaf-engines#30) is ``oaf-orchestrator``'s read of a pinned tool's
     descriptor for its one approval gate, under the run's own credential.
+    ``describe_tools`` is the same read for a run's whole pin set in one call: the gate describes
+    every pin at each ``begin_operation`` and each untrusted marking, and one call per pin left
+    most of the gap before every tool call waiting on the listener.
 
     ``report_connection_needs_attention`` and ``request_token_refresh`` (amended 2026-11-20,
     oaf-runner#5) are ``oaf-runner``'s broker after a 401 on an ``oauth`` connection route, under
@@ -2015,6 +2061,29 @@ class ToolsInternalV1(Protocol):
         still checks the answer against the run's own pin (package, version and identity digest)
         before it decides anything, so this read widens nothing a run can call. A descriptor
         carries no secret."""
+        ...
+
+    @operation(
+        callers=frozenset({"orchestrator"}),
+        kinds=frozenset({"run"}),
+        mutating=False,
+        errors=("tool.not_found", "tool.version_not_found"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def describe_tools(self, request: DescribeToolsRequest) -> DescribedTools:
+        """``describe_tool`` for each ref, in one call, for M9's one approval gate and the
+        untrusted marking, under the run's own credential: one ``DescribedTool`` per ref, in the
+        order asked.
+
+        **Per ref, exactly what ``describe_tool`` answers.** A ref ``describe_tool`` would refuse
+        is answered with that refusal's code in its own entry (``tool.not_found``,
+        ``tool.version_not_found``, or whatever else refused it), and the other refs are still
+        answered; a refusal is never turned into a descriptor, and one ref's refusal never
+        refuses the list. The two codes above are answered per entry, not raised for the list.
+        A failure that is not a refusal of one ref fails the whole call, and M9 then reads every
+        pin as unknown, as it reads a refused ``describe_tool``. Nothing is cached: each call
+        reads the catalogue as it stands, as ``describe_tool`` does."""
         ...
 
     @operation(

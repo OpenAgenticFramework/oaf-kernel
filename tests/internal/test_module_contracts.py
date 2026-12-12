@@ -181,6 +181,8 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueImportView,
     ConnectionInfo,
     CurrentReleaseGenerationQuery,
+    DescribedTools,
+    DescribeToolsRequest,
     GetConnection,
     GetReleaseGeneration,
     McpServerRoute,
@@ -610,6 +612,16 @@ M05_EXPECTED: Expected = {
     # oaf-engines#30: M9's approval gate reads a pinned tool's descriptor, under the run's own
     # credential. Without it every tool was unknown to the gate and every write/act call waited.
     "describe_tool": (
+        frozenset({"orchestrator"}),
+        frozenset({"run"}),
+        False,
+        ("tool.not_found", "tool.version_not_found"),
+        False,
+        DEFAULT,
+    ),
+    # The same read for a run's whole pin set in one call; each ref's refusal is answered in
+    # its own entry with describe_tool's own codes.
+    "describe_tools": (
         frozenset({"orchestrator"}),
         frozenset({"run"}),
         False,
@@ -2611,6 +2623,8 @@ def test_each_operation_is_paired_with_its_own_models() -> None:
     assert tools["get_watcher_connection"].response_model is ConnectionInfo
     assert tools["describe_tool"].request_model is ToolRef
     assert tools["describe_tool"].response_model is ToolDescriptor
+    assert tools["describe_tools"].request_model is DescribeToolsRequest
+    assert tools["describe_tools"].response_model is DescribedTools
     assert tools["catalogue_approval_view"].request_model is CatalogueApprovalViewRequest
     assert tools["catalogue_approval_view"].response_model is CatalogueImportView
     assert tools["report_connection_needs_attention"].request_model is ReportNeedsAttention
@@ -2846,11 +2860,16 @@ ANY_ADMITTED = frozenset({OrchestratorInternalV1, RunnerInternalV1})
 # By operation, for one more stated reading: ``ToolsInternalV1.describe_tool`` (oaf-engines#30)
 # answers a ``ToolDescriptor``, whose ``input_schema`` and ``output_schema`` are JSON Schema
 # documents (``dict[str, Any]``) from the catalogue, and the operation returns no secret.
+# ``describe_tools`` answers the same descriptors, one per ref, and returns no secret either.
 # ``TriggersInternalV1.sample_watcher`` (OpenAgenticFramework#612) is another: its answer's
 # ``item`` is the run input a poll would give (an RSS item, JSON), and a connector watcher's
 # ``params`` in the request are the trigger's own settings; it returns no secret.
 ANY_ADMITTED_OPERATIONS = frozenset(
-    {(ToolsInternalV1, "describe_tool"), (TriggersInternalV1, "sample_watcher")}
+    {
+        (ToolsInternalV1, "describe_tool"),
+        (ToolsInternalV1, "describe_tools"),
+        (TriggersInternalV1, "sample_watcher"),
+    }
 )
 # **Stated exception** to "never on an operation that returns a secret", by operation: ``start_box``
 # returns a secret because its request carries the run token, and its ``engine_spec`` is ``Any``.

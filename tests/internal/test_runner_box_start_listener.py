@@ -46,7 +46,10 @@ from oaf_kernel.contracts.m03_vault import (
 )
 from oaf_kernel.contracts.m04_providers import GetPrices, ProviderCreate, ProvidersInternalV1
 from oaf_kernel.contracts.m05_tools import (
+    MAX_DESCRIBE_TOOLS,
     ApprovedPublisher,
+    DescribedTool,
+    DescribeToolsRequest,
     McpServerRouteRequest,
     PackageMountsRequest,
     ReportNeedsAttention,
@@ -662,6 +665,75 @@ async def test_describe_tool_crosses_the_wire_for_the_orchestrator(
         later = ToolRef(tool_id="git.open_pull_request", schema_version=9)
         assert await _code(client.describe_tool(later)) == "tool.version_not_found"
     assert served.calls == ["describe_tool"] * 3
+
+
+async def test_describe_tools_answers_each_ref_as_describe_tool_does(
+    pool: AsyncEngine, idempotency_schema: str
+) -> None:
+    """The gate's whole pin set in one call: each entry equals ``describe_tool``'s answer for its
+    ref, in the order asked, a refused ref keeps its own code without refusing the others, and the
+    adapter admits exactly whom ``describe_tool`` admits."""
+    tools = FakeTools()
+    app, served = _mount(
+        ToolsInternalV1,
+        "m05",
+        FakeToolsInternal(tools, Pins({})),
+        pool,
+        Resolver(),
+        idempotency_schema,
+    )
+    client = _client(ToolsInternalV1, app, ORCH)
+    known = ToolRef(tool_id="git.open_pull_request", schema_version=1)
+    unknown = ToolRef(tool_id="no.such_tool", schema_version=1)
+    later = ToolRef(tool_id="git.open_pull_request", schema_version=9)
+    read = ToolRef(tool_id="files.read", schema_version=1)
+    refs = [read, unknown, known, later, read]
+    with bind_credential(RUN_CTX):
+        answer = await client.describe_tools(DescribeToolsRequest(refs=refs))
+        one_by_one = []
+        for ref in refs:
+            try:
+                one_by_one.append(DescribedTool(descriptor=await client.describe_tool(ref)))
+            except ApiError as refused:
+                one_by_one.append(DescribedTool(error=refused.code))
+    assert answer.results == one_by_one
+    assert [r.error for r in answer.results] == [
+        None,
+        "tool.not_found",
+        None,
+        "tool.version_not_found",
+        None,
+    ]
+    assert [r.descriptor.tool_id for r in answer.results if r.descriptor] == [
+        "files.read",
+        "git.open_pull_request",
+        "files.read",
+    ]
+    with bind_credential(RUN_CTX):
+        runner = _client(ToolsInternalV1, app, RUNNER).describe_tools(
+            DescribeToolsRequest(refs=[known])
+        )
+        assert await _code(runner) == "auth.forbidden"
+    with bind_credential(SESSION_CTX):
+        session = client.describe_tools(DescribeToolsRequest(refs=[known]))
+        assert await _code(session) == "auth.credential_kind_not_accepted"
+    assert served.calls == ["describe_tools"] + ["describe_tool"] * len(refs)
+
+
+def test_describe_tools_request_and_entries_are_bounded() -> None:
+    """An empty or oversized request is refused before it is sent, and an entry carries exactly
+    one of a descriptor and a catalogued code."""
+    ref = ToolRef(tool_id="files.read", schema_version=1)
+    with pytest.raises(ValueError):
+        DescribeToolsRequest(refs=[])
+    with pytest.raises(ValueError):
+        DescribeToolsRequest(refs=[ref] * (MAX_DESCRIBE_TOOLS + 1))
+    assert len(DescribeToolsRequest(refs=[ref] * MAX_DESCRIBE_TOOLS).refs) == MAX_DESCRIBE_TOOLS
+    with pytest.raises(ValueError):
+        DescribedTool()
+    with pytest.raises(ValueError):
+        DescribedTool(error="not.a_code")
+    assert DescribedTool(error="tool.not_found").descriptor is None
 
 
 async def test_connection_attention_crosses_the_wire_for_the_runners_broker(

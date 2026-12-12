@@ -81,6 +81,9 @@ from oaf_kernel.contracts.m05_tools import (
     ConnectionAssignment,
     ConnectionInfo,
     ConnectionKind,
+    DescribedTool,
+    DescribedTools,
+    DescribeToolsRequest,
     GetConnection,
     HttpCall,
     HttpParameter,
@@ -2588,11 +2591,11 @@ class FakeToolsInternal:
     run), digest included. ``get_trust_policy`` takes no credential and refuses a call that has
     one bound. ``get_watcher_connection`` (oaf-kernel#224) admits a ``job`` credential bound to a
     watcher poll, for its watcher's connection only. ``describe_tool`` (oaf-engines#30) is
-    ``FakeTools.describe_tool`` under the bound context. ``report_connection_needs_attention``
-    and ``request_token_refresh`` (oaf-runner#5) admit a ``run`` credential only, for a connection
-    its run is bound to. ``get_connection``, ``route_specs``, ``get_release_generation`` and
-    ``current_release_generation`` are not served here; a test mounting the whole declaration
-    supplies them itself.
+    ``FakeTools.describe_tool`` under the bound context, and ``describe_tools`` is it per ref.
+    ``report_connection_needs_attention`` and ``request_token_refresh`` (oaf-runner#5) admit a
+    ``run`` credential only, for a connection its run is bound to. ``get_connection``,
+    ``route_specs``, ``get_release_generation`` and ``current_release_generation`` are not served
+    here; a test mounting the whole declaration supplies them itself.
     """
 
     def __init__(self, tools: FakeTools, run_pins: RunPinsReader) -> None:
@@ -2644,6 +2647,20 @@ class FakeToolsInternal:
         if ctx is None:
             raise RuntimeError("describe_tool is called with a bound credential")
         return await self.tools.describe_tool(ctx, request)
+
+    async def describe_tools(self, request: DescribeToolsRequest) -> DescribedTools:
+        """``describe_tool`` for each ref, in order: a ref it refuses is answered with that code
+        in its own entry, and the rest are still answered."""
+        ctx = current_tenant_context.get()
+        if ctx is None:
+            raise RuntimeError("describe_tools is called with a bound credential")
+        results: list[DescribedTool] = []
+        for ref in request.refs:
+            try:
+                results.append(DescribedTool(descriptor=await self.tools.describe_tool(ctx, ref)))
+            except ApiError as refused:
+                results.append(DescribedTool(error=refused.code))
+        return DescribedTools(results=results)
 
     async def catalogue_approval_view(
         self, request: CatalogueApprovalViewRequest
