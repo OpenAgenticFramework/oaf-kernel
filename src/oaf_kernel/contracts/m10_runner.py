@@ -1164,9 +1164,16 @@ def query_with_secret(query: str | None, name: str, secret: str) -> str:
 def injected_secret_forms(secret: str) -> tuple[str, ...]:
     """Every form of a connection's secret the broker scans responses for (M10 section 3
     *Echoed secrets on connection routes*, S10-3): the raw token, ``base64("x-access-token:" +
-    token)``, ``Basic <that base64>`` and ``Bearer <token>``, longest first."""
+    token)``, ``Basic <that base64>``, ``Bearer <token>`` and the percent-encoded token a ``query``
+    injection sends (oaf-kernel#42), longest first."""
     encoded = base64.b64encode(f"x-access-token:{secret}".encode()).decode("ascii")
-    forms = {secret, encoded, f"Basic {encoded}", f"Bearer {secret}"}
+    forms = {
+        secret,
+        encoded,
+        f"Basic {encoded}",
+        f"Bearer {secret}",
+        quote(secret, safe=""),
+    }
     return tuple(sorted(forms, key=len, reverse=True))
 
 

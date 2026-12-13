@@ -16,7 +16,9 @@ from oaf_kernel.contracts.m10_runner import (
     OutboundRequest,
     UpstreamRoute,
     encode_injection,
+    injected_secret_forms,
     query_with_secret,
+    redact_stream,
 )
 
 SECRET = "planted-query-secret"
@@ -103,6 +105,14 @@ def test_a_query_secret_is_never_a_header_value() -> None:
 )
 def test_the_secret_is_encoded_after_the_requests_own_query(query: str | None, sent: str) -> None:
     assert query_with_secret(query, "api_key", "a&b=c+d") == sent
+
+
+def test_an_echo_of_the_encoded_secret_is_redacted() -> None:
+    secret = "ab+c/d=="
+    echoed = f"next=/search?{query_with_secret('q=1', 'api_key', secret)}".encode()
+    assert b"ab%2Bc%2Fd%3D%3D" in echoed
+    shown = b"".join(redact_stream([echoed], injected_secret_forms(secret)))
+    assert b"ab%2Bc" not in shown and shown.startswith(b"next=/search?q=1&api_key=")
 
 
 def _test_request(**changes: Any) -> OutboundRequest:
