@@ -92,6 +92,7 @@ from oaf_kernel.contracts.m10_runner import (
     MailRoute,
     MailTls,
     UpstreamRoute,
+    check_query_injection,
 )
 from oaf_kernel.errors import ApiError, assert_known_code
 from oaf_kernel.internal.contract import DEFAULT_MAX_BODY_BYTES, contract, operation
@@ -1184,6 +1185,8 @@ class RouteSpec(BaseModel):
                 raise ValueError("mail_read and mail_send are mail routes, never HTTP routes")
             if self.base_url is None or self.inject_header is None:
                 raise ValueError("an HTTP route names its base URL and injection header")
+            if self.inject_encoding == "query":
+                check_query_injection(self.inject_header, self.inject_scheme, self.allowed)
             return self
         if self.base_url is not None or self.inject_header is not None:
             raise ValueError("a mail route has no base URL and no injection header")
@@ -1851,6 +1854,9 @@ class McpServerRoute(BaseModel):
             raise ValueError("an injection names its header, encoding and secret field together")
         if not injects and self.inject_scheme is not None:
             raise ValueError("a route that injects nothing names no scheme")
+        if self.inject_encoding == "query":
+            # The endpoint is sent to exactly as registered, so nothing is added to its query.
+            raise ValueError("an MCP route's secret goes in a header")
         return self
 
 

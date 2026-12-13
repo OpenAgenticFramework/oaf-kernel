@@ -213,9 +213,11 @@ from oaf_kernel.contracts.m10_runner import (
     AllowedRequest,
     InjectEncoding,
     RouteBinding,
+    check_query_injection,
     free_route_host,
     free_route_redirect_target,
     injected_secret_forms,
+    query_with_secret,
     receive_pack_commands_allowed,
     redact_stream,
 )
@@ -458,6 +460,8 @@ class BrokerRoute:
             raise ValueError("exact entries are a connection route's, in place of methods/paths")
         if self.inject_encoding != "raw" and self.connection_id is None:
             raise ValueError("an encoded injection is a connection route's")
+        if self.inject_encoding == "query":
+            check_query_injection(self.inject_header, None, self.allowed or ())
         if self.provider_id is not None and self.connection_id is not None:
             raise ValueError("a route names at most one of provider_id and connection_id")
         if self.kind == "credential_free" and self.inject_header is not None:
@@ -808,6 +812,9 @@ class FakeBroker:
 
         forwarded, injected = self._inject(request, route, token_value, secret)
         body = request.read_body()
+        if route.inject_encoding == "query":
+            assert secret is not None and route.inject_header is not None
+            query = query_with_secret(query, route.inject_header, secret)
         path = rest + (f"?{query}" if query is not None else "")
         answer = await self._upstream(route, request.method, path, forwarded, body)
         if route.provider_id is not None:
@@ -885,6 +892,8 @@ class FakeBroker:
     ) -> tuple[list[Header], SecretStr | None]:
         forwarded = self._strip(request.headers, route, token)
         injected: SecretStr | None = None
+        if route.inject_encoding == "query":
+            return forwarded, injected  # no header: the secret goes in the query alone
         if secret is not None and route.inject_header is not None:
             value = (
                 f"Basic {base64.b64encode(f'x-access-token:{secret}'.encode()).decode()}"

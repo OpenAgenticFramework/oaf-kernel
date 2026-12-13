@@ -901,6 +901,7 @@ BROKER_NAMES = {
     "test_receive_pack_refuses_ref_outside_prefix",
     "test_receive_pack_refuses_another_runs_branch",
     "test_receive_pack_with_content_encoding_refused",
+    "test_query_injection_adds_the_secret_to_the_query_alone",
     "test_connection_route_redacts_every_secret_form_across_chunks",
     # Review round 2.
     "test_git_route_refuses_method_swapped_between_endpoints",
