@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from pydantic import ValidationError
@@ -1316,6 +1317,18 @@ _GH_GIT = RouteSpec(
     allowed=_GH_SPECS["github_git"].allowed,
 )
 _GIT_ROUTES: tuple[RouteSpec, ...] = (_GH_API, _GH_GIT)
+# oaf-kernel#42: a service that takes its key only as one query parameter.
+_KEY_IN_QUERY = RouteSpec(
+    "web.search",
+    "connection",
+    auth="api_key",
+    inject_header="api_key",
+    inject_encoding="query",
+    allowed=(
+        AllowedRequest(method="GET", path="/search.json", query_keys=frozenset({"q", "hl"})),
+        AllowedRequest(method="GET", path="/account.json"),
+    ),
+)
 _ZERO = "0" * 40
 _OLD = "1" * 40
 _NEW = "2" * 40
@@ -2570,6 +2583,36 @@ class M10BrokerSuite(ContractSuite):
                 run, fetch, body=b"planted", headers=(("content-encoding", "gzip"),)
             )
         )
+
+    async def test_query_injection_adds_the_secret_to_the_query_alone(
+        self, harness: M10Harness
+    ) -> None:
+        """oaf-kernel#42: the secret is one query parameter after the request's own, in no header;
+        the box cannot send that parameter itself; and an echo of it is redacted."""
+        run = await harness.broker_run(routes=(_KEY_IN_QUERY,))
+        secret = await harness.route_secret("web.search")
+        await harness.upstream_answers("web.search", body=f"<a>{secret}<b>".encode())
+        base = "/c/web.search"
+        for target in (f"{base}/search.json?q=dog+food&hl=es", f"{base}/account.json"):
+            answer = await harness.broker_call(run, target, method="GET", body=b"")
+            _accepted(answer)
+            assert secret.encode() not in answer.body
+            assert b"<a>" in answer.body and b"<b>" in answer.body
+        searched, account = await harness.forwarded("web.search")
+        sent = [
+            (urlsplit(f.path).path, parse_qsl(urlsplit(f.path).query)) for f in (searched, account)
+        ]
+        assert sent == [
+            ("/search.json", [("q", "dog food"), ("hl", "es"), ("api_key", secret)]),
+            ("/account.json", [("api_key", secret)]),
+        ]
+        for seen in (searched, account):
+            assert seen.header_values("api_key") == []
+            assert all(secret not in value for _, value in seen.headers)
+        for query in ("q=x&api_key=mine", "api_key=mine", "q=x&API_KEY=mine", "q=x&api%5Fkey=mine"):
+            answer = await harness.broker_call(run, f"{base}/search.json?{query}", method="GET")
+            _refusal(answer, "broker.path_refused")
+        assert len(await harness.forwarded("web.search")) == 2
 
     async def test_connection_route_redacts_every_secret_form_across_chunks(
         self, harness: M10Harness

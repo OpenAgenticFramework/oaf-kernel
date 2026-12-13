@@ -28,7 +28,7 @@ from datetime import datetime
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 from pydantic import (
     Base64Bytes,
@@ -69,7 +69,9 @@ __all__ = [
     "receive_pack_commands_allowed",
     "injected_secret_forms",
     "QueryPair",
+    "check_query_injection",
     "encode_injection",
+    "query_with_secret",
     "UpstreamRoute",
     "MAIL_ENDPOINTS",
     "MAIL_IN_FLIGHT_PER_RUN",
@@ -324,9 +326,11 @@ class OutboundRequest(BaseModel):
 
     Credentials are marked **by field**: every header carrying a secret goes in
     ``injected_headers``, which the proxy drops entirely on the first hop to another origin and
-    never restores. ``headers`` carries only what may reach any origin. There is no ``mode``
-    field: an ``oauth_exchange`` takes no credential, so it is its own operation (ADR 0020 point
-    2), ``RunnerInternalV1.oauth_exchange`` with ``OAuthExchangeRequest`` (oaf-kernel#185).
+    never restores. A secret the service takes only in the query goes in ``injected_query``
+    (oaf-kernel#42), which the proxy adds to the first request and to no redirect. ``headers``
+    carries only what may reach any origin. There is no ``mode`` field: an ``oauth_exchange`` takes
+    no credential, so it is its own operation (ADR 0020 point 2),
+    ``RunnerInternalV1.oauth_exchange`` with ``OAuthExchangeRequest`` (oaf-kernel#185).
     """
 
     # hide_input_in_errors: a refused request's error text (what a caller logs) must not quote the
@@ -338,6 +342,8 @@ class OutboundRequest(BaseModel):
     route_kind: FetchRouteKind
     headers: dict[str, str] = Field(default_factory=dict)
     injected_headers: dict[str, SecretStr] = Field(default_factory=dict)
+    # Written only when set, so a request without one reads as before to an older runner.
+    injected_query: dict[str, SecretStr] = Field(default_factory=dict, exclude_if=lambda v: not v)
     # Never in the repr: an ``oauth`` refresh carries the refresh token in its form (#187).
     body: Base64Bytes | None = Field(default=None, repr=False)
 
@@ -388,12 +394,28 @@ class OutboundRequest(BaseModel):
             raise ValueError("headers are longer than 16,384 bytes together")
         if self.route_kind in NO_REDIRECT_ROUTE_KINDS and self.method != "POST":
             raise ValueError("this route kind sends one POST")
+        if self.injected_query:
+            self._query_secret()
         if self.body is not None:
             if self.method not in _BODY_METHODS:
                 raise ValueError("a body is sent only on POST, PUT and PATCH")
             if len(self.body) > MAX_REQUEST_BODY_BYTES:
                 raise ValueError("the body is longer than 262,144 bytes")
         return self
+
+    def _query_secret(self) -> None:
+        """``injected_query`` is one named secret of a key test, which the URL does not name too."""
+        if self.route_kind != "key_test":
+            raise ValueError("only a key test carries a secret in its query")
+        if len(self.injected_query) != 1:
+            raise ValueError("a request carries one secret in its query")
+        ((name, value),) = self.injected_query.items()
+        check_query_injection(name, None, ())
+        if not value.get_secret_value():
+            raise ValueError("the secret in the query is empty")
+        named = {k.lower() for k, _ in parse_qsl(urlsplit(self.url).query, keep_blank_values=True)}
+        if name.lower() in named:
+            raise ValueError("the URL already names the parameter the secret goes in")
 
     # The last validator of the class on purpose: pydantic runs a later-defined model validator
     # outside the earlier ones, so only from here does it see every other validator's error.
@@ -798,8 +820,10 @@ DEFAULT_WORKSPACE_MB = 512
 
 # ---------------------------------------------------------------- connection routes (slice 2)
 
-#: S10-3: how the broker writes a connection's secret into the injected header.
-InjectEncoding = Literal["raw", "basic_x_access_token"]
+#: S10-3: how the broker writes a connection's secret into the injected header. ``query``
+#: (oaf-kernel#42) writes no header: ``inject_header`` then names the query parameter the bare
+#: secret goes in, for a service that takes its key no other way.
+InjectEncoding = Literal["raw", "basic_x_access_token", "query"]
 _QUERY_KEY = re.compile(r"[A-Za-z0-9_.-]+")
 
 
@@ -928,12 +952,29 @@ class AllowedRequest(BaseModel):
         return all(seen.get(key) == 1 for key in fixed)
 
 
+def check_query_injection(
+    name: str | None, scheme: str | None, allowed: Iterable[AllowedRequest]
+) -> None:
+    """The rules of a ``query`` injection (oaf-kernel#42), as ``ValueError``: the parameter has a
+    plain name, the secret is written bare, and no allowlist entry lets the box send that
+    parameter itself, in any letter case."""
+    if name is None or _QUERY_KEY.fullmatch(name) is None:
+        raise ValueError("a query injection names one plain query parameter")
+    if scheme is not None:
+        raise ValueError("a query injection writes the bare secret, with no scheme")
+    for entry in allowed:
+        listed = {*entry.query_keys, *(key for key, _ in entry.query_fixed)}
+        if name.lower() in {key.lower() for key in listed}:
+            raise ValueError("the box may not send the parameter the secret goes in")
+
+
 class UpstreamRoute(BaseModel):
     """One resolved broker route: where ``/c/<route>/…`` goes and how the secret is set on the way
     (M10 section 3; slice 2 fields amended 2026-11-11, S10-3).
 
     ``base_url`` is the upstream's scheme, host, optional port and optional path prefix. The secret
-    is the vault value's ``secret_field``, written by ``encode_injection`` into ``inject_header``.
+    is the vault value's ``secret_field``, written by ``encode_injection`` into ``inject_header``,
+    or for ``query`` by ``query_with_secret`` into the query parameter that field names.
     A ``credential_free`` route injects nothing. ``methods`` and ``paths`` are the provider routes'
     limits (``paths`` are prefixes); ``None`` means no limit. **A connection route carries
     ``allowed`` instead**: exact entries that replace path prefixes (``broker.path_refused`` for
@@ -966,6 +1007,10 @@ class UpstreamRoute(BaseModel):
             raise ValueError("a connection route names its auth, oauth or api_key; no other does")
         if self.inject_encoding == "basic_x_access_token" and self.inject_scheme is not None:
             raise ValueError("basic_x_access_token writes its own scheme")
+        if self.inject_encoding == "query":
+            if self.kind != "connection":
+                raise ValueError("only a connection route puts its secret in the query")
+            check_query_injection(self.inject_header, self.inject_scheme, self.allowed or ())
         return self
 
     def admits(self, method: str, path: str, query: Sequence[tuple[str, str]]) -> bool:
@@ -1098,19 +1143,37 @@ def encode_injection(route: UpstreamRoute, secret: str) -> str:
     """The header value the broker sets from ``secret`` (S10-3): ``raw`` is ``"<scheme> <secret>"``
     (or the bare secret with no scheme); ``basic_x_access_token`` is
     ``Basic base64("x-access-token:<secret>")``. The incoming header is stripped first either way;
-    that is the broker's step, not this function's."""
+    that is the broker's step, not this function's. ``query`` has no header value and is refused,
+    so its secret can never be written into one (``query_with_secret``)."""
+    if route.inject_encoding == "query":
+        raise ValueError("a query injection has no header value")
     if route.inject_encoding == "basic_x_access_token":
         encoded = base64.b64encode(f"x-access-token:{secret}".encode()).decode("ascii")
         return f"Basic {encoded}"
     return f"{route.inject_scheme} {secret}" if route.inject_scheme else secret
 
 
+def query_with_secret(query: str | None, name: str, secret: str) -> str:
+    """The query string the broker sends for a ``query`` injection (oaf-kernel#42): the request's
+    own, then ``name`` with the secret percent-encoded. ``query`` is one the route's allowlist
+    admitted, so it never holds ``name`` already."""
+    pair = f"{quote(name, safe='')}={quote(secret, safe='')}"
+    return f"{query}&{pair}" if query else pair
+
+
 def injected_secret_forms(secret: str) -> tuple[str, ...]:
     """Every form of a connection's secret the broker scans responses for (M10 section 3
     *Echoed secrets on connection routes*, S10-3): the raw token, ``base64("x-access-token:" +
-    token)``, ``Basic <that base64>`` and ``Bearer <token>``, longest first."""
+    token)``, ``Basic <that base64>``, ``Bearer <token>`` and the percent-encoded token a ``query``
+    injection sends (oaf-kernel#42), longest first."""
     encoded = base64.b64encode(f"x-access-token:{secret}".encode()).decode("ascii")
-    forms = {secret, encoded, f"Basic {encoded}", f"Bearer {secret}"}
+    forms = {
+        secret,
+        encoded,
+        f"Basic {encoded}",
+        f"Bearer {secret}",
+        quote(secret, safe=""),
+    }
     return tuple(sorted(forms, key=len, reverse=True))
 
 
