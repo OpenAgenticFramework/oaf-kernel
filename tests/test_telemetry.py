@@ -9,6 +9,7 @@ exporters in place of OTLP ones.
 """
 
 import logging
+import time
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, Protocol
 
@@ -16,7 +17,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from opentelemetry import trace
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -293,6 +294,32 @@ def test_a_plain_log_line_counts_no_dropped_attribute(pipeline: Pipeline):
     for r in records:
         assert set(r.log_record.attributes or {}) <= ALLOWED_ATTRIBUTES
     assert pipeline.dropped_count() == 0
+
+
+def test_a_log_record_keeps_its_time_level_logger_and_span(pipeline: Pipeline):
+    logger = logging.getLogger("oaf.test.telemetry.fields")
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    logger.addHandler(pipeline.providers.log_handler)
+    levels = {5: 0, 10: 5, 12: 7, 19: 8, 20: 9, 30: 13, 40: 17, 45: 20, 50: 21, 60: 24}
+    try:
+        with pipeline.tracer.start_as_current_span("x") as span:
+            logger.warning("%d of %d", 1, 2)
+        logger.critical("stop")
+        for level in levels:
+            logger.setLevel(1)
+            logger.log(level, "level")
+    finally:
+        logger.removeHandler(pipeline.providers.log_handler)
+    first, second, *rest = pipeline.logs.get_finished_logs()
+    assert first.log_record.body == "1 of 2"
+    assert first.log_record.severity_text == "WARN"
+    assert second.log_record.severity_text == "FATAL"
+    assert abs(first.log_record.timestamp - time.time_ns()) < 60 * 10**9
+    assert first.log_record.span_id == span.get_span_context().span_id
+    assert first.log_record.trace_id == span.get_span_context().trace_id
+    assert first.instrumentation_scope.name == "oaf.test.telemetry.fields"
+    assert [r.log_record.severity_number.value for r in rest] == list(levels.values())
 
 
 def test_every_emitted_metric_is_listed(pipeline: Pipeline, masking: MaskingFilter):

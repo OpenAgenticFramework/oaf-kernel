@@ -13,8 +13,8 @@ dependencies = [
     "cryptography>=43",
     "jsonschema>=4.23",
     "referencing>=0.28",
-    "opentelemetry-sdk>=1.45,<2",
-    "opentelemetry-exporter-otlp>=1.45,<2",
+    "opentelemetry-sdk>=1.46,<2",  # 1.46 made the log modules public (#34)
+    "opentelemetry-exporter-otlp>=1.46,<2",
     # The CEL implementation chosen by oaf-kernel#34. Pinned exactly: a new version is a new
     # expression language version (ADR 0003 point 7; src/oaf_kernel/expressions/version.py).
     "cel-expr-python==0.1.4",

@@ -29,22 +29,22 @@ OpenTelemetry keeps one global provider of each kind per process, set once: call
 """
 
 import logging
-import warnings
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from opentelemetry import metrics, trace
-from opentelemetry._logs import set_logger_provider
-from opentelemetry.context import Context
+from opentelemetry.context import Context, get_current
+from opentelemetry.logs import LogRecord, SeverityNumber, set_logger_provider
 from opentelemetry.metrics import Counter
-from opentelemetry.sdk._logs import (
+from opentelemetry.sdk.logs import (
     LoggerProvider,
-    LoggingHandler,
     LogRecordProcessor,
     ReadWriteLogRecord,
 )
-from opentelemetry.sdk._logs.export import (
+from opentelemetry.sdk.logs.export import (
     BatchLogRecordProcessor,
     LogRecordExporter,
     SimpleLogRecordProcessor,
@@ -261,11 +261,57 @@ class AllowListLogProcessor(LogRecordProcessor):
         self._dropped.add(dropped)
         self._next.on_emit(log_record)
 
-    def shutdown(self) -> None:
-        self._next.shutdown()
+    def shutdown(self, timeout_millis: float = 30000, **_kwargs: Any) -> None:
+        self._next.shutdown(timeout_millis=timeout_millis)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         return self._next.force_flush(timeout_millis)
+
+
+# What every ``logging`` record carries: anything else on one came from the caller's ``extra``.
+_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
+
+# OTel's names for the two levels it spells differently from ``logging``.
+_SEVERITY_TEXT = {"WARNING": "WARN", "CRITICAL": "FATAL"}
+
+
+def _severity(levelno: int) -> SeverityNumber:
+    """The OTel severity of a ``logging`` level: each ten levels are one band of four."""
+    if levelno < logging.DEBUG:
+        return SeverityNumber.UNSPECIFIED
+    if levelno >= logging.CRITICAL + 4:
+        return SeverityNumber.FATAL4
+    band, step = divmod(levelno - logging.DEBUG, 10)
+    return SeverityNumber(5 + band * 4 + min(step, 3))
+
+
+class _LogHandler(logging.Handler):
+    """Sends each ``logging`` record to ``provider`` as an OpenTelemetry log record.
+
+    Ours because the SDK removed its own (``LoggingHandler``) in 1.46. An exception's type, message
+    and stack and the code location are not sent: ``AllowListLogProcessor`` would drop them.
+    """
+
+    def __init__(self, provider: LoggerProvider) -> None:
+        super().__init__()
+        self._provider = provider
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._provider.get_logger(record.name).emit(
+            LogRecord(
+                timestamp=int(record.created * 1e9),
+                observed_timestamp=time.time_ns(),
+                context=get_current(),
+                severity_text=_SEVERITY_TEXT.get(record.levelname, record.levelname),
+                severity_number=_severity(record.levelno),
+                body=self.format(record) if self.formatter else record.getMessage(),
+                attributes={k: v for k, v in vars(record).items() if k not in _RECORD_FIELDS},
+            )
+        )
+
+    def flush(self) -> None:
+        # In a thread: ``logging`` may hold a lock that the exporter needs to log with.
+        threading.Thread(target=self._provider.force_flush).start()
 
 
 @dataclass(frozen=True)
@@ -329,11 +375,7 @@ def build_telemetry(
     logger_provider.add_log_record_processor(
         AllowListLogProcessor(log_next, masking=masking, dropped=dropped)
     )
-    with warnings.catch_warnings():
-        # Deprecated in favour of a separate instrumentation package; same behaviour, and the
-        # SDK pin (< 2) keeps it. Moving off it is a follow-up, not a reason to add a dependency.
-        warnings.simplefilter("ignore", DeprecationWarning)
-        handler = LoggingHandler(logger_provider=logger_provider)
+    handler = _LogHandler(logger_provider)
     handler.addFilter(masking)
     return TelemetryProviders(tracer_provider, meter_provider, logger_provider, handler)
 
@@ -347,7 +389,7 @@ def _otlp_exporters(
 ) -> tuple[SpanExporter, MetricExporter, LogRecordExporter]:
     """OTLP exporters for traces, metrics and logs, in that order, with no headers."""
     if settings.protocol == "grpc":
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
+        from opentelemetry.exporter.otlp.proto.grpc.log_exporter import OTLPLogExporter
         from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
         from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 
@@ -356,7 +398,7 @@ def _otlp_exporters(
             OTLPMetricExporter(endpoint=settings.endpoint),
             OTLPLogExporter(endpoint=settings.endpoint),
         )
-    from opentelemetry.exporter.otlp.proto.http._log_exporter import (
+    from opentelemetry.exporter.otlp.proto.http.log_exporter import (
         OTLPLogExporter as HttpLogExporter,
     )
     from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
