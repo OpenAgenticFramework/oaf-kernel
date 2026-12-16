@@ -10,6 +10,7 @@ a fake has no URL to check.
 """
 
 import json
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
@@ -21,6 +22,8 @@ from oaf_kernel.providers.types import (
     ChatRequest,
     ChatResponse,
     Message,
+    ModelCapabilities,
+    ModelInfo,
     TextDelta,
     TextPart,
     ToolSpec,
@@ -248,7 +251,8 @@ async def test_openai_keeps_the_refusal_when_the_retry_does_not_apply(
 ) -> None:
     server = ReplayServer("openai_chat", [Refusal(400, body=_REASONING_WITH_TOOLS), _answer()])
     replay_factory.append(server)
-    adapter = adapter_for("openai_chat", server.url, SecretStr("brk_x"))
+    # The catalogue lists the mode, so the request reaches the provider (oaf-kernel#14).
+    adapter = adapter_for("openai_chat", server.url, SecretStr("brk_x"), models=_catalogue("high"))
     with pytest.raises(ApiError) as caught:
         await adapter.chat(_with_tool(**request_fields))
     assert caught.value.status == 400
@@ -263,3 +267,94 @@ async def test_openai_keeps_another_400(replay_factory: list[ReplayServer]) -> N
     with pytest.raises(ApiError):
         await adapter.chat(_with_tool())
     assert len(_sent(server)) == 1
+
+
+# --- a reasoning mode the model's catalogue entry does not list (oaf-kernel#14) --------------
+
+_HARNESSES = {
+    "openai_chat": OpenAIHarness,
+    "anthropic_messages": AnthropicHarness,
+    "bedrock_converse": BedrockHarness,
+    "gemini": GeminiHarness,
+}
+
+
+def _catalogue(*modes: str) -> list[ModelInfo]:
+    return [
+        ModelInfo(
+            model_name="fixture-chat",
+            capabilities=ModelCapabilities(tools=True, reasoning_modes=list(modes)),
+        )
+    ]
+
+
+def _effort(protocol: str, body: dict[str, Any]) -> object:
+    """The reasoning value as this protocol carries it on the wire, or ``None``."""
+    if protocol == "openai_chat":
+        return body.get("reasoning_effort")
+    if protocol == "anthropic_messages":
+        return (body.get("output_config") or {}).get("effort")
+    if protocol == "bedrock_converse":
+        return (body.get("outputConfig") or {}).get("effort")
+    return None
+
+
+@pytest.mark.parametrize(
+    "catalogue",
+    [
+        pytest.param(_catalogue(), id="the entry lists no modes"),
+        pytest.param(_catalogue("low"), id="the entry lists other modes"),
+        pytest.param([], id="the model has no entry"),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_a_mode_the_catalogue_does_not_list_is_refused_before_any_call(
+    protocol: str, catalogue: list[ModelInfo], stream: bool
+) -> None:
+    harness = _HARNESSES[protocol]()
+    try:
+        adapter = harness.provider_with_script([_answer()], models=catalogue)
+        request = minimal_request().model_copy(update={"reasoning": "high"})
+        with pytest.raises(ApiError) as refused:
+            if stream:
+                [event async for event in adapter.stream_chat(request)]
+            else:
+                await adapter.chat(request)
+        assert refused.value.code == "llm.capability_missing"
+        assert refused.value.status == 400
+        assert refused.value.details == {"capability": "reasoning_modes", "reasoning": "high"}
+        assert harness._servers[0].bodies == []
+        assert adapter.requests == []
+    finally:
+        harness.close()
+
+
+async def test_a_mode_the_catalogue_lists_reaches_the_provider(protocol: str) -> None:
+    harness = _HARNESSES[protocol]()
+    try:
+        adapter = harness.provider_with_script([_answer()], models=_catalogue("low", "high"))
+        request = minimal_request().model_copy(update={"reasoning": "high"})
+        answer = await adapter.chat(request)
+        assert answer.message.parts == [TextPart(text="hi")]
+        sent = _sent(harness._servers[0])
+        assert len(sent) == 1, sent
+        if protocol != "gemini":
+            assert _effort(protocol, sent[0]) == "high"
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize(
+    "catalogue",
+    [pytest.param(_catalogue(), id="no modes"), pytest.param([], id="no entry")],
+)
+async def test_no_mode_asked_is_never_refused(protocol: str, catalogue: list[ModelInfo]) -> None:
+    harness = _HARNESSES[protocol]()
+    try:
+        adapter = harness.provider_with_script([_answer()], models=catalogue)
+        await adapter.chat(minimal_request())
+        sent = _sent(harness._servers[0])
+        assert len(sent) == 1, sent
+        assert _effort(protocol, sent[0]) is None
+    finally:
+        harness.close()
