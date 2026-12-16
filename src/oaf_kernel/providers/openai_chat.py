@@ -179,7 +179,7 @@ def encode_request(req: ChatRequest) -> dict[str, Any]:
         body["max_tokens"] = req.max_tokens
     if req.temperature is not None:
         body["temperature"] = req.temperature
-    if req.reasoning is not None:
+    if req.reasoning:
         body["reasoning_effort"] = req.reasoning
     return body
 
@@ -197,7 +197,7 @@ def refused_default_reasoning(exc: Exception, req: ChatRequest) -> bool:
     turning the caller's choice off without saying so would be a silent change. Sending ``"none"``
     up front is not an option either: older models refuse the field altogether.
     """
-    if req.reasoning is not None or not req.tools:
+    if req.reasoning or not req.tools:
         return False
     if not isinstance(exc, ApiError) or exc.status != 400:
         return False

@@ -595,7 +595,25 @@ class HttpLLMAdapter:
         return next((m for m in self.models if m.model_name == name), None)
 
     def _filtered(self, req: ChatRequest) -> tuple[ChatRequest, list[TraceNote]]:
-        """``req`` with opaque parts not this provider's and model's removed (ADR 0001 rule 2)."""
+        """``req`` with opaque parts not this provider's and model's removed (ADR 0001 rule 2).
+
+        Also where ``ChatRequest.reasoning`` is held to the model's ``reasoning_modes``
+        (oaf-kernel#14). A mode the catalogue entry does not list is refused before any call,
+        with ``llm.capability_missing``, the code ``embed`` uses for the same situation. It is
+        refused rather than dropped: an agent set to reason at ``high`` that quietly runs without
+        reasoning is a change nobody is told about. A model with no catalogue entry is refused
+        too, as ``embed`` refuses it, because an adapter never guesses a capability. A request
+        that asks for no mode is never refused here, and an empty string is no mode, as the
+        Bedrock and OpenAI encoders read it.
+        """
+        if req.reasoning:
+            info = self._model(req.model)
+            if info is None or req.reasoning not in info.capabilities.reasoning_modes:
+                raise ApiError(
+                    "llm.capability_missing",
+                    status=400,
+                    details={"capability": "reasoning_modes", "reasoning": req.reasoning},
+                )
         messages, notes = replay_filter(req.messages, self.provider, req.model)
         return req.model_copy(update={"messages": messages}), notes
 
