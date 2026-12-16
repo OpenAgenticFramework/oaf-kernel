@@ -358,3 +358,18 @@ async def test_no_mode_asked_is_never_refused(protocol: str, catalogue: list[Mod
         assert _effort(protocol, sent[0]) is None
     finally:
         harness.close()
+
+
+async def test_an_empty_mode_is_no_mode(protocol: str) -> None:
+    """``reasoning=""`` means no reasoning, as Bedrock's encoder already reads it: never refused,
+    and the provider sees no reasoning parameter at all."""
+    harness = _HARNESSES[protocol]()
+    try:
+        adapter = harness.provider_with_script([_answer()], models=_catalogue())
+        await adapter.chat(minimal_request().model_copy(update={"reasoning": ""}))
+        sent = _sent(harness._servers[0])
+        assert len(sent) == 1, sent
+        assert "reasoning_effort" not in sent[0]
+        assert _effort(protocol, sent[0]) is None
+    finally:
+        harness.close()

@@ -603,9 +603,10 @@ class HttpLLMAdapter:
         refused rather than dropped: an agent set to reason at ``high`` that quietly runs without
         reasoning is a change nobody is told about. A model with no catalogue entry is refused
         too, as ``embed`` refuses it, because an adapter never guesses a capability. A request
-        that asks for no mode is never refused here.
+        that asks for no mode is never refused here, and an empty string is no mode, as the
+        Bedrock and OpenAI encoders read it.
         """
-        if req.reasoning is not None:
+        if req.reasoning:
             info = self._model(req.model)
             if info is None or req.reasoning not in info.capabilities.reasoning_modes:
                 raise ApiError(
