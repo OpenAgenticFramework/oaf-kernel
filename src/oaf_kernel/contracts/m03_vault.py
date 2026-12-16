@@ -665,14 +665,13 @@ ACTIONS: tuple[ActionSpec, ...] = (
 #    ``seal_installation_value`` takes ``SecretBytes`` and ``open_installation_value`` returns it;
 #    neither can cross this adapter. On a ``returns_secret`` operation the adapter reveals a secret
 #    to its raw value before serialising (``internal.http._wire`` -> ``_reveal`` ->
-#    ``to_jsonable_python``), so the model's own serializer never runs and raw bytes are encoded as
-#    UTF-8. A sealed blob and a TOTP seed are **arbitrary** bytes, so nothing guarantees they are
-#    valid UTF-8: a value that is not raises ``UnicodeDecodeError`` on the wire, and one that
-#    happens to be valid crosses unharmed. That is the worse failure — it depends on the key, so it
-#    passes in a test and raises in production. So the sealed blob is ``Base64Bytes`` and the seed
-#    is a ``SecretStr`` holding base64 (``oaf-kernel#63`` tracks the adapter gap;
-#    ``tests/internal/test_module_contracts.py`` holds the negative control for the raw form, so
-#    this annotation is not "simplified" back later). The in-process Protocols keep ``SecretBytes``.
+#    ``to_jsonable_python``), so the model's own serializer never runs and raw bytes would be
+#    encoded as UTF-8. A sealed blob and a TOTP seed are **arbitrary** bytes, so nothing guarantees
+#    they are valid UTF-8. So the sealed blob is ``Base64Bytes`` and the seed is a ``SecretStr``
+#    holding base64, and ``declared_operations`` refuses a wire model holding ``SecretBytes`` with
+#    the field name and the base64 alternative (oaf-kernel#63;
+#    ``tests/internal/test_module_contracts.py`` holds the negative controls, so this annotation is
+#    not "simplified" back later). The in-process Protocols keep ``SecretBytes``.
 #
 # **The purpose is narrowed here, not left to the callee.** ``oaf-auth`` is the only caller and may
 # seal and open ``totp_seed`` only (R23), which a ``Literal`` states exactly — so a call naming any

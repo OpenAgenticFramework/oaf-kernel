@@ -263,11 +263,10 @@ resulting `OperationSpec` can do. Two things about those fields are easy to get 
   `triggers`). Contract prose saying `oaf-auth` means `auth`; the prefixed spelling is a silent 403
   at integration time. `oaf-api`'s own in-process calls are not callers at all.
 - Secrets and byte strings cross the wire as **base64 text**. The adapter reveals a secret to its raw
-  value before serialising, so a `SecretBytes` field is encoded as UTF-8 — and a key, seed or sealed
-  blob is arbitrary bytes, which nothing guarantees are valid UTF-8. A value that is not raises
-  `UnicodeDecodeError`; one that happens to be valid crosses unharmed. That is the worse failure,
-  because whether it fires depends on the key: an ASCII fixture passes and production raises
-  (`oaf-kernel#63`). A sealed blob is `Base64Bytes`; a secret on a `returns_secret` operation is a
+  value before serialising, and a key, seed or sealed blob is arbitrary bytes, which nothing
+  guarantees are valid UTF-8, so a `SecretBytes` field on a wire model is **refused at declaration**:
+  `declared_operations` raises `ValueError` naming the field (`oaf-kernel#63`). Bytes travel as
+  base64 text instead: a sealed blob is `Base64Bytes`; a secret on a `returns_secret` operation is a
   `SecretStr` holding base64. The in-process Protocols keep the contract's own `SecretBytes`.
 
 Declared today: `IdentityInternalV1` (`m01`: `list_members_with_role`, and for the thin slice
