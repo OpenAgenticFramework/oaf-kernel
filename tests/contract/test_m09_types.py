@@ -442,6 +442,60 @@ def test_run_thread_id_is_additive_nullable_and_never_empty() -> None:
         m09.Run.model_validate({**fields, "thread_id": ""})
 
 
+# --- listRuns: who started a run, and two more filters (additive) ---------------------------
+
+
+def _summary_fields() -> dict[str, Any]:
+    return {
+        "id": "run_1",
+        "kind": "agent",
+        "definition": {"kind": "assistant", "id": "assistant", "version": 1},
+        "status": "running",
+        "trigger_id": None,
+        "parent_run_id": None,
+        "test": False,
+        "started_at": None,
+        "ended_at": None,
+        "started_by": {"kind": "api_key", "id": "key_1"},
+    }
+
+
+def test_run_summary_carries_started_by_as_run_does() -> None:
+    assert (
+        m09.RunSummary.model_fields["started_by"].annotation
+        is m09.Run.model_fields["started_by"].annotation
+    )
+    assert m09.RunSummary.model_fields["started_by"].is_required()
+    summary = m09.RunSummary.model_validate(_summary_fields())
+    assert summary.started_by.kind == "api_key" and summary.started_by.id == "key_1"
+    assert summary.model_dump(mode="json")["started_by"] == {"kind": "api_key", "id": "key_1"}
+    with pytest.raises(ValidationError):
+        m09.RunSummary.model_validate(
+            {k: v for k, v in _summary_fields().items() if k != "started_by"}
+        )
+    with pytest.raises(ValidationError):
+        m09.RunSummary.model_validate(
+            {**_summary_fields(), "started_by": {"kind": "robot", "id": "x_1"}}
+        )
+
+
+def test_run_filter_definition_kind_and_started_by_are_additive_and_off_by_default() -> None:
+    for name in ("definition_kind", "started_by"):
+        assert m09.RunFilter.model_fields[name].default is None
+        assert not m09.RunFilter.model_fields[name].is_required()
+    assert m09.RunFilter.model_validate({}).definition_kind is None
+    assert m09.RunFilter.model_validate({}).started_by is None
+    assert set(get_args(m09.RunDefinitionKindFilter)) == {"agent", "workflow", "assistant"}
+    for kind in ("agent", "workflow", "assistant"):
+        assert m09.RunFilter(definition_kind=kind).definition_kind == kind
+    for refused in ("diagnostic", "system", "quick_agent", ""):
+        with pytest.raises(ValidationError):
+            m09.RunFilter.model_validate({"definition_kind": refused})
+    assert m09.RunFilter(started_by="usr_1").started_by == "usr_1"
+    with pytest.raises(ValidationError):
+        m09.RunFilter(started_by="")
+
+
 @pytest.mark.parametrize("key", ["a", "x" * 200, "claim-1:implement", "A.b_c:d-e"])
 def test_idempotency_key_pattern_admits_the_contracts_keys(key: str) -> None:
     assert m09.IDEMPOTENCY_KEY_PATTERN.fullmatch(key)

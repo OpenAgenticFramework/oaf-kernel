@@ -2935,6 +2935,7 @@ def _summary(row: _Row) -> RunSummary:
         test=row.test,
         started_at=row.started_at,
         ended_at=row.ended_at,
+        started_by=row.started_by,
     )
 
 
@@ -2950,6 +2951,8 @@ def _matches(row: _Row, filters: RunFilter) -> bool:
         or (row.started_at is not None and row.started_at > filters.started_after),
         filters.started_before is None
         or (row.started_at is not None and row.started_at < filters.started_before),
+        filters.definition_kind is None or row.definition.kind == filters.definition_kind,
+        filters.started_by is None or row.started_by.id == filters.started_by,
     )
     return all(checks)
 
