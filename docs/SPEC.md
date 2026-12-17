@@ -327,7 +327,7 @@ recorded in the run's scope at start; oaf-kernel#238).
 | `run_events.py` | `RunEvent(Event)` + `run_id`, `seq ≥ 1`, `epoch ≥ 1`; `EventCursor`, `format_cursor` (`"<epoch>.<seq>"`), `parse_cursor` (`run.event_cursor_invalid`, 400) | P2-0a |
 | `streams.py` | `TokenStreamGuard` (moved from `oaf-api`), `sse_frame`, `SSE_HEADERS` | P2-0a |
 | `telemetry.py` | `setup_telemetry`, `ALLOWED_ATTRIBUTES`, `METRIC_NAMES`, dropping span processor (`oaf.telemetry.dropped_attributes`) | P2-0a |
-| `runner_problems.py` | `RunnerProblemCode` (10 codes), keys `runner.problem.<code>` | P2-0a |
+| `runner_problems.py` | `RunnerProblemCode` (11 codes), keys `runner.problem.<code>` | P2-0a |
 | `definitions.py` | `DefinitionVersionRef`, `ToolPin`, `PinnedRef` | P3-0a |
 | `testformat.py` | `TestCase`, `Assertion` (`ExactFields`, `Contains`, `MatchesSchema`, `ReviewerJudges`), `evaluate`, `validate_assertion`, reason keys `testformat.*` | P3-0a |
 | `editlock.py` | `LOCK_LEASE`, `LOCK_RENEW_EVERY`, `LockState`, `decide_acquire`, `decide_renew`, `decide_takeover`, `is_expired` | P3-0a |
