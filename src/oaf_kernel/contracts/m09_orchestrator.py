@@ -84,11 +84,15 @@ __all__ = [
     "ReportStepResultRequest",
     "ResolvedSettings",
     "STEP_ERROR_CODES",
+    "STEP_EXCEPTION_TYPE_MAX_LENGTH",
+    "STEP_EXCEPTION_TYPE_PATTERN",
     "StepError",
     "StepErrorCode",
     "StepMode",
     "StepStatus",
     "port_inline_bytes",
+    "is_step_exception_type",
+    "step_exception_type",
     "LLM_CALL_STARTED_MODEL_PATTERN",
     "LLM_CALL_STARTED_PROVIDER_PATTERN",
     "LLM_CALL_STARTED_STEP_ID_PATTERN",
@@ -661,13 +665,50 @@ class StepAssignment(BaseModel):
         return self
 
 
+#: ``StepError.details["exception_type"]`` on a ``step.code_error`` (oaf-kernel#52): the exception
+#: class name only, bare (``KeyError``) or dotted (``json.JSONDecodeError``).
+STEP_EXCEPTION_TYPE_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
+#: The longest ``exception_type`` a producer sends or a consumer reads.
+STEP_EXCEPTION_TYPE_MAX_LENGTH = 128
+_STEP_EXCEPTION_TYPE = re.compile(STEP_EXCEPTION_TYPE_PATTERN)
+
+
 class StepError(BaseModel):
+    """One step failure (section 2 *Step work*).
+
+    ``details["exception_type"]`` (oaf-kernel#52): on a ``step.code_error`` only, the class name
+    of the exception the code raised (``KeyError``, or dotted like ``json.JSONDecodeError``), never
+    its message or traceback; at most ``STEP_EXCEPTION_TYPE_MAX_LENGTH`` characters matching
+    ``STEP_EXCEPTION_TYPE_PATTERN``. Omitted otherwise, and for every other code. Optional: a
+    consumer reads it with ``step_exception_type``, which applies the same check.
+    """
+
     model_config = _MODEL
 
     code: StepErrorCode
     message: str  # platform text; never data in a summary-only run
     item_index: int | None  # None for all_items mode
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+def is_step_exception_type(value: object) -> bool:
+    """Whether ``value`` may be sent as ``StepError.details["exception_type"]``: a string of at
+    most ``STEP_EXCEPTION_TYPE_MAX_LENGTH`` characters matching ``STEP_EXCEPTION_TYPE_PATTERN``.
+    A producer that has nothing passing this omits the key."""
+    return (
+        isinstance(value, str)
+        and len(value) <= STEP_EXCEPTION_TYPE_MAX_LENGTH
+        and _STEP_EXCEPTION_TYPE.fullmatch(value) is not None
+    )
+
+
+def step_exception_type(error: StepError) -> str | None:
+    """The exception class name a failed code step carries, or None: when the code is not
+    ``step.code_error``, or the key is absent or fails ``is_step_exception_type``."""
+    if error.code != "step.code_error":
+        return None
+    value = error.details.get("exception_type")
+    return value if is_step_exception_type(value) else None
 
 
 class StepResult(BaseModel):
