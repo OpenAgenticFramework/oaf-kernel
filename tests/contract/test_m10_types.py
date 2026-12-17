@@ -993,6 +993,14 @@ PROBLEM_TEXTS: dict[str, tuple[str, str]] = {
         "A test box ran with more privileges than allowed.",
         "Un contenedor de prueba se ejecutó con más privilegios de los permitidos.",
     ),
+    "isolation_not_checked": (
+        "The runner could not check whether test boxes are isolated from a platform address. Set"
+        " OAF_RUNNER_CHECK_HOST_PORTS to a port that listens on this host, or check the platform"
+        " addresses in the runner's settings.",
+        "El runner no pudo comprobar si los contenedores de prueba están aislados de una dirección"
+        " de la plataforma. Indica en OAF_RUNNER_CHECK_HOST_PORTS un puerto que escuche en este"
+        " equipo, o revisa las direcciones de la plataforma en la configuración del runner.",
+    ),
 }
 
 
@@ -1028,7 +1036,7 @@ def test_runner_problem_message_is_the_catalogue_text_in_both_languages() -> Non
         # Either catalogue text, given directly, is accepted for its own code.
         RunnerProblem(code=code, message=english)
         RunnerProblem(code=code, message=spanish)
-    # Any other text is refused: free text, another code's text, and a code outside the ten.
+    # Any other text is refused: free text, another code's text, and a code outside the eleven.
     free_text = "Docker is down: /var/run/docker.sock EACCES"
     for message in (free_text, "", "Docker socket not reachable"):
         with pytest.raises(ValidationError):

@@ -218,6 +218,7 @@
   "runner.problem.broker_unreachable": "Un contenedor de prueba no pudo contactar al intermediario de credenciales.",
   "runner.problem.docker_unreachable": "No se puede acceder al socket de Docker.",
   "runner.problem.isolated_network_unavailable": "Este equipo no puede crear redes aisladas para los contenedores; agrega la regla de cortafuegos de la guía de instalación.",
+  "runner.problem.isolation_not_checked": "El runner no pudo comprobar si los contenedores de prueba están aislados de una dirección de la plataforma. Indica en OAF_RUNNER_CHECK_HOST_PORTS un puerto que escuche en este equipo, o revisa las direcciones de la plataforma en la configuración del runner.",
   "testformat.field_mismatch": "Un campo no tiene el valor esperado.",
   "testformat.reviewer_failed": "El agente revisor consideró que la salida no cumple los criterios.",
   "testformat.reviewer_unavailable": "El agente revisor no pudo evaluar esta salida.",

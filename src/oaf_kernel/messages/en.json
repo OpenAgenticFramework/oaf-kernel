@@ -218,6 +218,7 @@
   "runner.problem.broker_unreachable": "A test box could not reach the credential broker.",
   "runner.problem.docker_unreachable": "Docker socket not reachable.",
   "runner.problem.isolated_network_unavailable": "This host cannot create isolated box networks; add the firewall rule from the install guide.",
+  "runner.problem.isolation_not_checked": "The runner could not check whether test boxes are isolated from a platform address. Set OAF_RUNNER_CHECK_HOST_PORTS to a port that listens on this host, or check the platform addresses in the runner's settings.",
   "testformat.field_mismatch": "A field does not have the expected value.",
   "testformat.reviewer_failed": "The reviewer agent judged that the output does not meet the criteria.",
   "testformat.reviewer_unavailable": "The reviewer agent could not judge this output.",

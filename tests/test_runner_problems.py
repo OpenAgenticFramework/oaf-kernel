@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""Runner check problems (M10; phase 2 Gaps G21): ten codes, each with an en and es text."""
+"""Runner check problems (M10; phase 2 Gaps G21; oaf-runner#14): eleven codes, en and es text."""
 
 from typing import get_args
 
@@ -56,12 +56,20 @@ TEXTS: dict[str, tuple[str, str]] = {
         "A test box ran with more privileges than allowed.",
         "Un contenedor de prueba se ejecutó con más privilegios de los permitidos.",
     ),
+    "isolation_not_checked": (
+        "The runner could not check whether test boxes are isolated from a platform address. Set"
+        " OAF_RUNNER_CHECK_HOST_PORTS to a port that listens on this host, or check the platform"
+        " addresses in the runner's settings.",
+        "El runner no pudo comprobar si los contenedores de prueba están aislados de una dirección"
+        " de la plataforma. Indica en OAF_RUNNER_CHECK_HOST_PORTS un puerto que escuche en este"
+        " equipo, o revisa las direcciones de la plataforma en la configuración del runner.",
+    ),
 }
 
 
-def test_runner_problem_codes_are_the_ten_of_the_ruling():
+def test_runner_problem_codes_are_the_eleven_of_the_ruling():
     assert RUNNER_PROBLEM_CODES == get_args(RunnerProblemCode)
-    assert len(RUNNER_PROBLEM_CODES) == 10
+    assert len(RUNNER_PROBLEM_CODES) == 11
     assert set(RUNNER_PROBLEM_CODES) == set(TEXTS)
 
 

@@ -12,7 +12,7 @@ src/oaf_kernel/
   context.py errors.py ids.py time.py     tenant context, error shape, prefixed uuid7 ids, UTC time
   pagination.py audit.py events.py        Page[T] and tenant-bound cursors; AuditEntry; Event
   run_events.py streams.py                run-event envelope and cursor; stream guard and SSE framing
-  telemetry.py runner_problems.py         telemetry allow-list; the ten runner problem codes
+  telemetry.py runner_problems.py         telemetry allow-list; the eleven runner problem codes
   redaction.py logmask.py                 secret-key redaction; MaskingFilter
   openapi_rules.py                        check_openapi and the tenant-name allowlist
   messages/{en,es}.json                   every error code, in both languages

@@ -5,6 +5,11 @@
 
 The runner check answers a list of these codes; each has the message key ``runner.problem.<code>``
 in both catalogues, which the setup screen and the operator API show.
+
+``isolation_not_checked`` is not a breach: the runner could not test whether boxes are isolated
+from a target (no address for it, a loopback address, nothing accepting on it from the runner's
+own side, or a probe that could not run). It is still a problem, so the check is not ``ok``; a
+target that could not be checked is never a pass (oaf-runner#14).
 """
 
 from typing import Literal, get_args
@@ -22,6 +27,7 @@ RunnerProblemCode = Literal[
     "box_reached_other_box",
     "broker_unreachable",
     "box_privileged",
+    "isolation_not_checked",
 ]
 
 RUNNER_PROBLEM_CODES: tuple[RunnerProblemCode, ...] = get_args(RunnerProblemCode)

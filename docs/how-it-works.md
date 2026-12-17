@@ -32,7 +32,7 @@ console scripts and one pytest plugin, all declared in `pyproject.toml`:
 | `fakes/` | One in-memory fake per module, plus `FakeClock`. Built today: `FakeIdentity`, `FakeTenancy`, `FakeVault`, `FakeProviders`, `FakeOrchestrator`, `FakeRunner`, `FakeBroker`, `FakeGateway`, `FakeObservability`, `FakeSetup`. |
 | `testing/` | The suite harness (`ContractSuite`, `ContractHarness`, `REAL_ONLY`, `DEFERRED`), the pytest plugin, and one suite per module: `M01IdentitySuite`, `M02TenancySuite`, `M03VaultSuite`, `M04LLMProviderSuite`, `M04ProvidersSuite`, `M09OrchestratorSuite`, `M10BackendSuite`, `M10RunnerSuite`, `M10BrokerSuite`, `M12GatewaySuite`, `M13ObservabilitySuite`, `M17SetupSuite`. |
 | `providers/` | The LLM provider interface (`chat`, `stream_chat`, `structured`, `embed`, `list_models`), neutral message types, `FakeLLMProvider`, and four adapters: OpenAI chat, Anthropic messages, Bedrock Converse, Gemini. `adapter_for(protocol, base_url, credential)` picks one. Vendor SDKs are optional extras (`openai`, `anthropic`, `boto3`, `google-genai`, or `providers` for all four). |
-| `streams`, `telemetry`, `runner_problems` | The token stream guard and SSE framing; `setup_telemetry` with an attribute allow-list that drops anything else; the ten runner problem codes. These are on `main` after `v0.3.0`. |
+| `streams`, `telemetry`, `runner_problems` | The token stream guard and SSE framing; `setup_telemetry` with an attribute allow-list that drops anything else; the eleven runner problem codes. These are on `main` after `v0.3.0`. |
 
 ## The one door to the database
 
