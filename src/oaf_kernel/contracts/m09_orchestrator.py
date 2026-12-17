@@ -681,6 +681,13 @@ class StepError(BaseModel):
     its message or traceback; at most ``STEP_EXCEPTION_TYPE_MAX_LENGTH`` characters matching
     ``STEP_EXCEPTION_TYPE_PATTERN``. Omitted otherwise, and for every other code. Optional: a
     consumer reads it with ``step_exception_type``, which applies the same check.
+
+    Producer rule: code can define an exception class under any name, a secret included, so a
+    producer sends the name only for a built-in class or a short list of standard-library classes
+    verified by class identity, never by name. A user-defined or third-party class is reported by
+    its first verified base (``ParseError(ValueError)`` is sent as ``ValueError``); when no base
+    verifies, the key is omitted. The pattern is only a shape check: a consumer must still
+    validate, and cannot tell a verified name from an arbitrary one.
     """
 
     model_config = _MODEL
