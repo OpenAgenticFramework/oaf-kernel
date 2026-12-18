@@ -394,7 +394,7 @@ def _code_error(**details: Any) -> StepError:
     "value",
     [
         "KeyError",
-        "json.JSONDecodeError",
+        "json.decoder.JSONDecodeError",
         "_Private",
         "a.b_c.D9",
         "E" * STEP_EXCEPTION_TYPE_MAX_LENGTH,
@@ -440,10 +440,10 @@ def test_exception_type_is_read_only_on_a_code_error() -> None:
 
 
 def test_exception_type_round_trips_over_json_and_stays_optional() -> None:
-    error = _code_error(exception_type="json.JSONDecodeError")
+    error = _code_error(exception_type="json.decoder.JSONDecodeError")
     again = StepError.model_validate_json(error.model_dump_json())
-    assert again.details == {"exception_type": "json.JSONDecodeError"}
-    assert step_exception_type(again) == "json.JSONDecodeError"
+    assert again.details == {"exception_type": "json.decoder.JSONDecodeError"}
+    assert step_exception_type(again) == "json.decoder.JSONDecodeError"
     bare = StepError.model_validate({"code": "step.code_error", "message": "m", "item_index": 0})
     assert bare.details == {}
 

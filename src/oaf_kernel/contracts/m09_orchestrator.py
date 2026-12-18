@@ -666,7 +666,7 @@ class StepAssignment(BaseModel):
 
 
 #: ``StepError.details["exception_type"]`` on a ``step.code_error`` (oaf-kernel#52): the exception
-#: class name only, bare (``KeyError``) or dotted (``json.JSONDecodeError``).
+#: class name only, bare (``KeyError``) or module-qualified (``json.decoder.JSONDecodeError``).
 STEP_EXCEPTION_TYPE_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
 #: The longest ``exception_type`` a producer sends or a consumer reads.
 STEP_EXCEPTION_TYPE_MAX_LENGTH = 128
@@ -677,17 +677,19 @@ class StepError(BaseModel):
     """One step failure (section 2 *Step work*).
 
     ``details["exception_type"]`` (oaf-kernel#52): on a ``step.code_error`` only, the class name
-    of the exception the code raised (``KeyError``, or dotted like ``json.JSONDecodeError``), never
-    its message or traceback; at most ``STEP_EXCEPTION_TYPE_MAX_LENGTH`` characters matching
-    ``STEP_EXCEPTION_TYPE_PATTERN``. Omitted otherwise, and for every other code. Optional: a
-    consumer reads it with ``step_exception_type``, which applies the same check.
+    of the exception the code raised (``KeyError``, or dotted like
+    ``json.decoder.JSONDecodeError``), never its message or traceback; at most
+    ``STEP_EXCEPTION_TYPE_MAX_LENGTH`` characters matching ``STEP_EXCEPTION_TYPE_PATTERN``.
+    Omitted otherwise, and for every other code. Optional: a consumer reads it with
+    ``step_exception_type``, which applies the same check.
 
     Producer rule: code can define an exception class under any name, a secret included, so a
-    producer sends the name only for a built-in class or a short list of standard-library classes
-    verified by class identity, never by name. A user-defined or third-party class is reported by
-    its first verified base (``ParseError(ValueError)`` is sent as ``ValueError``); when no base
-    verifies, the key is omitted. The pattern is only a shape check: a consumer must still
-    validate, and cannot tell a verified name from an arbitrary one.
+    producer sends the name only for a built-in class (bare) or a class from a short list of
+    standard-library modules (module-qualified), verified by class identity, never by name. A
+    user-defined or third-party class is reported by its first verified base
+    (``ParseError(ValueError)`` is sent as ``ValueError``); when no base verifies, the key is
+    omitted. The pattern is only a shape check: a consumer must still validate, and cannot tell a
+    verified name from an arbitrary one.
     """
 
     model_config = _MODEL
