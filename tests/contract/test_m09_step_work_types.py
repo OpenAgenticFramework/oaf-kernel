@@ -21,12 +21,19 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from oaf_kernel.contracts.m08_workflows import NodeKindRef
 from oaf_kernel.contracts.m09_orchestrator import (
     ITEMS_REF_KIND,
+    STEP_ERROR_CODES,
+    STEP_EXCEPTION_TYPE_MAX_LENGTH,
+    STEP_EXCEPTION_TYPE_PATTERN,
     ItemsRef,
     StepAssignment,
+    StepError,
     StepResult,
     StepRoute,
     ToolPin,
+    is_step_exception_type,
+    step_exception_type,
 )
+from oaf_kernel.testing.m09_orchestrator import _step_error as _planted_step_error
 
 _REF = ItemsRef(file_id="file_0abc", count=3, size_bytes=30)
 #: The same reference as a payload written before the tag existed.
@@ -374,3 +381,78 @@ def test_a_route_is_frozen_and_forbids_an_unknown_key() -> None:
         StepRoute.model_validate({**ROUTE.model_dump(), "inject_header": "Authorization"})
     with pytest.raises(ValidationError):
         ROUTE.route = "changed"  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------- exception_type (oaf-kernel#52)
+
+
+def _code_error(**details: Any) -> StepError:
+    return StepError(code="step.code_error", message="m", item_index=None, details=details)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "KeyError",
+        "json.decoder.JSONDecodeError",
+        "_Private",
+        "a.b_c.D9",
+        "E" * STEP_EXCEPTION_TYPE_MAX_LENGTH,
+    ],
+)
+def test_an_exception_class_name_is_read_from_a_code_error(value: str) -> None:
+    assert is_step_exception_type(value)
+    assert step_exception_type(_code_error(exception_type=value)) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "E" * (STEP_EXCEPTION_TYPE_MAX_LENGTH + 1),
+        "KeyError: 'name'",
+        "KeyError\n",
+        "Traceback (most recent call last)",
+        "9Error",
+        "json..JSONDecodeError",
+        ".KeyError",
+        "KeyError.",
+        "módulo.Error",
+        None,
+        42,
+        ["KeyError"],
+    ],
+)
+def test_anything_but_a_bounded_class_name_reads_as_absent(value: object) -> None:
+    assert not is_step_exception_type(value)
+    assert step_exception_type(_code_error(exception_type=value)) is None
+
+
+def test_exception_type_is_read_only_on_a_code_error() -> None:
+    assert step_exception_type(_code_error()) is None
+    for code in STEP_ERROR_CODES:
+        if code == "step.code_error":
+            continue
+        error = StepError(
+            code=code, message="m", item_index=0, details={"exception_type": "KeyError"}
+        )
+        assert step_exception_type(error) is None
+
+
+def test_exception_type_round_trips_over_json_and_stays_optional() -> None:
+    error = _code_error(exception_type="json.decoder.JSONDecodeError")
+    again = StepError.model_validate_json(error.model_dump_json())
+    assert again.details == {"exception_type": "json.decoder.JSONDecodeError"}
+    assert step_exception_type(again) == "json.decoder.JSONDecodeError"
+    bare = StepError.model_validate({"code": "step.code_error", "message": "m", "item_index": 0})
+    assert bare.details == {}
+
+
+def test_the_pattern_constant_is_the_agreed_one() -> None:
+    assert STEP_EXCEPTION_TYPE_PATTERN == r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
+    assert STEP_EXCEPTION_TYPE_MAX_LENGTH == 128
+
+
+def test_the_planted_code_step_failure_carries_its_exception_type() -> None:
+    planted = _planted_step_error(None)
+    assert step_exception_type(planted) == "KeyError"

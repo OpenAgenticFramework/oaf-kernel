@@ -4965,7 +4965,13 @@ def _ok(outputs: dict[str, Any]) -> StepResult:
 
 
 def _step_error(item_index: int | None) -> StepError:
-    return StepError(code="step.code_error", message="planted", item_index=item_index)
+    """A planted code-step failure; it carries ``exception_type`` as a box sends it (#52)."""
+    return StepError(
+        code="step.code_error",
+        message="planted",
+        item_index=item_index,
+        details={"exception_type": "KeyError"},
+    )
 
 
 def _partial(succeeded: list[dict[str, Any]], *, failed: int) -> StepResult:
