@@ -1159,6 +1159,47 @@ async def test_list_runs_pages_and_filters_within_the_tenant(fake: FakeOrchestra
     assert len(only_agents.items) == 3 and run not in {r.id for r in only_agents.items}
 
 
+async def test_list_runs_rows_carry_started_by_and_filter_on_definition_kind_and_starter(
+    fake: FakeOrchestrator,
+) -> None:
+    from oaf_kernel.contracts.m09_orchestrator import RunFilter
+    from oaf_kernel.pagination import PageParams
+
+    diagnostic, ana = await _queued(fake)
+    bo_user = fake.identity.add_user("bo@planted.invalid", "Planted")
+    fake.identity.add_member(bo_user, "ten_planted_a", "member")
+    _, bo = fake.identity.issue("session", "ten_planted_a", bo_user, SESSION_LIFETIME)
+    assert bo is not None
+
+    async def start(ctx: TenantContext, definition: DefinitionRef) -> str:
+        req = StartRunRequest(definition=definition, input={}, idempotency_key=new_id("idm"))
+        return (await fake.start_run(ctx, req)).id
+
+    agent = await start(bo, DefinitionRef(kind="agent", id="agt_planted", version=1))
+    assistant = await start(ana, DefinitionRef(kind="assistant", id="assistant", version=1))
+
+    async def listed(filters: RunFilter) -> dict[str, Any]:
+        page = await fake.list_runs(ana, filters, PageParams(limit=50))
+        return {r.id: r for r in page.items}
+
+    everything = await listed(RunFilter())
+    assert set(everything) == {diagnostic, agent, assistant}
+    for run_id, row in everything.items():
+        assert row.started_by == (await fake.get_run(ana, run_id)).started_by
+    assert everything[agent].started_by == bo.actor
+    assert everything[assistant].started_by == ana.actor
+    assert everything[assistant].kind == "agent"  # the run kind; the definition kind tells it apart
+
+    assert set(await listed(RunFilter(definition_kind="assistant"))) == {assistant}
+    assert set(await listed(RunFilter(definition_kind="agent"))) == {agent}
+    assert set(await listed(RunFilter(definition_kind="workflow"))) == set()
+    assert set(await listed(RunFilter(started_by=bo.actor.id))) == {agent}
+    assert set(await listed(RunFilter(started_by=ana.actor.id))) == {diagnostic, assistant}
+    assert set(await listed(RunFilter(started_by="usr_planted_nobody"))) == set()
+    both = RunFilter(definition_kind="assistant", started_by=bo.actor.id)
+    assert set(await listed(both)) == set()
+
+
 async def test_export_runs_for_tenant_yields_the_tenants_runs_only(
     fake: FakeOrchestrator,
 ) -> None:

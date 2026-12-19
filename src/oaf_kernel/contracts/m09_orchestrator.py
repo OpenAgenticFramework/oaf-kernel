@@ -209,6 +209,7 @@ __all__ = [
     "ReportBoxStateRequest",
     "Run",
     "RunCommitted",
+    "RunDefinitionKindFilter",
     "RunEvent",
     "RunEventIn",
     "RunEvents",
@@ -1003,8 +1004,16 @@ class Run(BaseModel):
     )
 
 
+#: The definition kinds ``RunFilter.definition_kind`` admits: what a person starts.
+RunDefinitionKindFilter = Literal["agent", "workflow", "assistant"]
+
+
 class RunFilter(BaseModel):
-    """Section 3 ``listRuns`` query parameters."""
+    """Section 3 ``listRuns`` query parameters.
+
+    Additive: ``definition_kind`` selects runs whose ``definition.kind`` is that value (so an
+    assistant run, whose run ``kind`` is ``agent``, is told apart), and ``started_by`` selects runs
+    whose ``started_by.id`` is that actor id. Both default to no filter."""
 
     model_config = _MODEL
 
@@ -1015,6 +1024,8 @@ class RunFilter(BaseModel):
     parent_run_id: str | None = None
     started_after: AwareDatetime | None = None
     started_before: AwareDatetime | None = None
+    definition_kind: RunDefinitionKindFilter | None = None
+    started_by: str | None = Field(default=None, min_length=1)
 
 
 class RunSummary(BaseModel):
@@ -1031,6 +1042,9 @@ class RunSummary(BaseModel):
     test: bool
     started_at: AwareDatetime | None
     ended_at: AwareDatetime | None
+    #: Additive: who started the run, the same value ``getRun`` returns in ``Run.started_by``, with
+    #: the same visibility (a row is listed only when the caller may see the run).
+    started_by: Actor
 
 
 #: A release generation's id (M05 *Amendments (2026-12-09, OpenAgenticFramework#33)*).
@@ -2033,7 +2047,8 @@ class Runs(Protocol):
     async def list_runs(
         self, ctx: TenantContext, filters: RunFilter, page: PageParams
     ) -> Page[RunSummary]:
-        """Runs in the tenant, filterable by agent, workflow, trigger, status, parent and time."""
+        """Runs in the tenant, filterable by agent, workflow, trigger, status, parent, time,
+        definition kind and starter."""
         ...
 
     async def cancel_run(self, ctx: TenantContext, run_id: str, reason: str | None) -> Run:
