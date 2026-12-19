@@ -23,11 +23,13 @@ import re
 from collections.abc import AsyncIterator, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol, Self, cast, get_args
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -45,7 +47,7 @@ from pydantic_core import CoreSchema
 
 from oaf_kernel.context import Actor, TenantContext
 from oaf_kernel.contracts.m01_identity import ActionSpec, OperationReads
-from oaf_kernel.contracts.m06_agents import ChangedElement
+from oaf_kernel.contracts.m06_agents import ChangedElement, check_host_name
 from oaf_kernel.contracts.m08_workflows import NodeKindRef
 from oaf_kernel.contracts.m11_triggers import TriggerTarget
 from oaf_kernel.contracts.m18_files import FileRef
@@ -181,6 +183,18 @@ __all__ = [
     "ConfirmedCatalogueImport",
     "PendingActionFilter",
     "PendingActionKind",
+    "WebAccessMode",
+    "WebAccessSettings",
+    "HostAccessAnswer",
+    "HostScope",
+    "HostName",
+    "MAX_RECORDED_HOSTS",
+    "HOST_ACCESS_DEADLINE_S",
+    "HOST_ACCESS_DEADLINE_MARGIN_S",
+    "host_access_deadline",
+    "AskHostRequest",
+    "AskHostResponse",
+    "ReportHostRefusedRequest",
     "PendingActionStatus",
     "PendingActions",
     "QueueHealth",
@@ -247,7 +261,13 @@ RunKind = Literal["agent", "workflow", "diagnostic", "system"]  # section 1 ``ru
 DefinitionKind = Literal["agent", "workflow", "quick_agent", "diagnostic", "assistant", "system"]
 BoxState = Literal["started", "exited", "lost"]  # a report to M9, not a box status
 PendingActionKind = Literal[
-    "tool_approval", "workflow_approval", "form", "assistant_change", "unknown_outcome"
+    "tool_approval",
+    "workflow_approval",
+    "form",
+    "assistant_change",
+    "unknown_outcome",
+    # OpenAgenticFramework#55: may the run open a site it found itself. Made only by ``ask_host``.
+    "host_access",
 ]
 PendingActionStatus = Literal["open", "approved", "rejected", "expired", "cancelled"]
 DeadlineOutcome = Literal["reject", "approve", "fail_run"]
@@ -874,6 +894,45 @@ class StartRunRequest(BaseModel):
         return self
 
 
+# ------------------------------------------------------- web access (OpenAgenticFramework#55)
+
+#: The workspace's web access mode. ``listed_only`` is today's behaviour and what a workspace with
+#: no value reads; a new workspace is created with ``ask`` by the store, never by a default here.
+WebAccessMode = Literal["any_public", "ask", "listed_only", "none"]
+#: ``ask_host``'s answer.
+HostAccessAnswer = Literal["pending", "allowed", "denied"]
+#: Approving a ``host_access`` card: for this run, or a grant on the agent (M06).
+HostScope = Literal["once", "always"]
+#: ``Run.refused_hosts`` and ``Run.denied_hosts`` keep at most this many hosts each.
+MAX_RECORDED_HOSTS = 64
+#: A ``host_access`` card's deadline: this long, or the run's remaining time less the margin.
+HOST_ACCESS_DEADLINE_S = 600
+HOST_ACCESS_DEADLINE_MARGIN_S = 60
+
+
+def host_access_deadline(now: datetime, run_deadline: datetime | None) -> datetime:
+    """A ``host_access`` card's deadline: ``HOST_ACCESS_DEADLINE_S`` from ``now``, or
+    ``HOST_ACCESS_DEADLINE_MARGIN_S`` before the run's own deadline, whichever is sooner, and never
+    before ``now`` (a run with under a minute left gets a card that resolves as a deny at once)."""
+    deadline = now + timedelta(seconds=HOST_ACCESS_DEADLINE_S)
+    if run_deadline is not None:
+        deadline = min(deadline, run_deadline - timedelta(seconds=HOST_ACCESS_DEADLINE_MARGIN_S))
+    return max(deadline, now)
+
+
+#: A host a box names: a plain lowercase DNS name, M06's ``allowed_hosts`` rule, never normalised.
+HostName = Annotated[str, AfterValidator(check_host_name)]
+
+
+class WebAccessSettings(BaseModel):
+    """The workspace's web access setting. Its own setting, not a ``RunSettings`` field, so a
+    client that does not know it can never change it."""
+
+    model_config = _MODEL
+
+    mode: WebAccessMode = "listed_only"
+
+
 class Run(BaseModel):
     model_config = _MODEL
 
@@ -902,6 +961,10 @@ class Run(BaseModel):
     ended_at: AwareDatetime | None
     #: Slices 3 and 4 (S30-2): the M06 thread the run continues, or ``None``. Additive.
     thread_id: str | None = Field(default=None, min_length=1)
+    #: OpenAgenticFramework#55, additive: hosts the broker refused, and hosts whose card was denied
+    #: or ran out, first seen first, each once, at most ``MAX_RECORDED_HOSTS``.
+    refused_hosts: tuple[str, ...] = Field(default=(), max_length=MAX_RECORDED_HOSTS)
+    denied_hosts: tuple[str, ...] = Field(default=(), max_length=MAX_RECORDED_HOSTS)
 
 
 class RunFilter(BaseModel):
@@ -1695,6 +1758,9 @@ class PendingActionAnswer(BaseModel):
     decision: AnswerDecision
     comment: str | None = None
     form_values: dict[str, Any] | None = None
+    #: OpenAgenticFramework#55: only when approving a ``host_access`` card (none means ``once``);
+    #: anywhere else ``pending_action.host_scope_invalid``, which only M9 can tell.
+    host_scope: HostScope | None = None
 
 
 # Section 3's row the answer routes check. ``approvePendingAction`` and ``rejectPendingAction`` both
@@ -2490,6 +2556,33 @@ class ReportBoxStateRequest(BaseModel):
     fencing: int = Field(ge=1)
     state: BoxState
     reason: str | None = None
+
+
+class AskHostRequest(BaseModel):
+    """``ask_host`` (OpenAgenticFramework#55): may the run reach ``host``."""
+
+    model_config = _MODEL
+
+    run_id: str
+    fencing: int = Field(ge=1)
+    host: HostName
+
+
+class AskHostResponse(BaseModel):
+    model_config = _MODEL
+
+    answer: HostAccessAnswer
+    action_id: str | None  # the run's card for the host; None when no card was made
+
+
+class ReportHostRefusedRequest(BaseModel):
+    """``report_host_refused`` (OpenAgenticFramework#55): the broker refused ``host``."""
+
+    model_config = _MODEL
+
+    run_id: str
+    fencing: int = Field(ge=1)
+    host: HostName
 
 
 class ClaimIsCurrentRequest(BaseModel):

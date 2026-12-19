@@ -12,7 +12,7 @@ Each refusal is paired with the nearest accepted input, so a validator that refu
 nothing) fails here.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 
 import pytest
@@ -248,6 +248,7 @@ def test_pending_action_has_every_section_1_column() -> None:
         "form",
         "assistant_change",
         "unknown_outcome",
+        "host_access",  # OpenAgenticFramework#55
     }
     assert set(get_args(PendingAction.model_fields["status"].annotation)) == {
         "open",
@@ -921,3 +922,125 @@ def test_catalogue_target_kind_is_one_value_in_m05_and_m09() -> None:
 
     assert m09.CATALOGUE_TARGET_KIND == m05.CATALOGUE_TARGET_KIND == "api_catalogue_entry"
     assert m09.CATALOGUE_IMPORT_OPERATION_ID == m05.IMPORT_OPERATION_ID
+
+
+# ------------------------------------------------------- web access (OpenAgenticFramework#55)
+
+_JUNK_HOSTS = (
+    "EXAMPLE.com",
+    "example.com.",
+    "10.0.0.1",
+    "8.8.8.8",
+    "a/b",
+    "example.com:443",
+    "",
+    " example.com",
+    "localhost",
+    "metadata.google.internal",
+)
+
+
+def test_web_access_settings_default_is_listed_only() -> None:
+    assert get_args(m09.WebAccessMode) == ("any_public", "ask", "listed_only", "none")
+    assert m09.WebAccessSettings().mode == "listed_only"
+    assert m09.WebAccessSettings.model_validate({}).mode == "listed_only"
+    with pytest.raises(ValidationError):
+        m09.WebAccessSettings.model_validate({"mode": "everything"})
+
+
+def test_run_settings_has_no_web_access_field() -> None:
+    # An older client's settings save must not be able to carry, or default, the web mode.
+    assert "web_access" not in m09.RunSettings.model_fields
+    assert "mode" not in m09.RunSettings.model_fields
+
+
+def test_host_access_is_a_pending_action_kind() -> None:
+    assert "host_access" in get_args(m09.PendingActionKind)
+    assert get_args(m09.HostAccessAnswer) == ("pending", "allowed", "denied")
+    assert get_args(m09.HostScope) == ("once", "always")
+
+
+@pytest.mark.parametrize("host", _JUNK_HOSTS)
+@pytest.mark.parametrize("model", ["AskHostRequest", "ReportHostRefusedRequest"])
+def test_host_requests_refuse_junk_hosts(model: str, host: str) -> None:
+    with pytest.raises(ValidationError):
+        getattr(m09, model)(run_id="run_1", fencing=1, host=host)
+
+
+@pytest.mark.parametrize("model", ["AskHostRequest", "ReportHostRefusedRequest"])
+def test_host_requests_take_a_plain_host_name(model: str) -> None:
+    request = getattr(m09, model)(run_id="run_1", fencing=1, host="news.ycombinator.com")
+    assert request.host == "news.ycombinator.com"
+    with pytest.raises(ValidationError):
+        getattr(m09, model)(run_id="run_1", fencing=0, host="news.ycombinator.com")
+
+
+def test_ask_host_response_carries_the_answer_and_the_card() -> None:
+    assert m09.AskHostResponse(answer="pending", action_id="pa_1").action_id == "pa_1"
+    assert m09.AskHostResponse(answer="denied", action_id=None).answer == "denied"
+    with pytest.raises(ValidationError):
+        m09.AskHostResponse(answer="maybe", action_id=None)
+
+
+def test_host_scope_defaults_to_none() -> None:
+    assert PendingActionAnswer(decision="approve").host_scope is None
+    assert PendingActionAnswer(decision="approve", host_scope="always").host_scope == "always"
+    with pytest.raises(ValidationError):
+        PendingActionAnswer(decision="approve", host_scope="forever")
+
+
+def _run_fields() -> dict[str, Any]:
+    return {
+        "id": "run_1",
+        "kind": "agent",
+        "definition": DefinitionRef(kind="agent", id="agt_1", version=1),
+        "status": "running",
+        "status_reason": None,
+        "failed_step": None,
+        "limit_hit": None,
+        "parent_run_id": None,
+        "root_run_id": "run_1",
+        "awaited": False,
+        "trigger": None,
+        "started_by": {"kind": "user", "id": "usr_1"},
+        "test": False,
+        "summary_only": False,
+        "long_lived": False,
+        "untrusted_input_seen": False,
+        "input": {},
+        "output": None,
+        "data_kept": True,
+        "started_at": None,
+        "ended_at": None,
+    }
+
+
+def test_run_hosts_default_empty_and_capped() -> None:
+    run = m09.Run.model_validate(_run_fields())  # a payload from before the fields
+    assert (run.refused_hosts, run.denied_hosts) == ((), ())
+    assert m09.MAX_RECORDED_HOSTS == 64
+    hosts = tuple(f"h{i}.example.com" for i in range(64))
+    assert (
+        len(m09.Run.model_validate({**_run_fields(), "refused_hosts": hosts}).refused_hosts) == 64
+    )
+    for field in ("refused_hosts", "denied_hosts"):
+        with pytest.raises(ValidationError):
+            m09.Run.model_validate({**_run_fields(), field: (*hosts, "h64.example.com")})
+
+
+_NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("run_deadline", "expected"),
+    [
+        (None, _NOW + timedelta(seconds=600)),
+        (_NOW + timedelta(minutes=30), _NOW + timedelta(seconds=600)),
+        (_NOW + timedelta(minutes=5), _NOW + timedelta(minutes=4)),
+        (_NOW + timedelta(seconds=30), _NOW),
+        (_NOW - timedelta(minutes=1), _NOW),
+    ],
+)
+def test_host_access_deadline(run_deadline: datetime | None, expected: datetime) -> None:
+    assert (m09.HOST_ACCESS_DEADLINE_S, m09.HOST_ACCESS_DEADLINE_MARGIN_S) == (600, 60)
+    assert m09.host_access_deadline(_NOW, run_deadline) == expected

@@ -138,6 +138,7 @@ __all__ = [
     "ToolPin",
     "TurnRole",
     "check_allowed_host",
+    "check_host_name",
     "check_thread_key",
     "default_limits",
     "pinned_models",
@@ -690,6 +691,25 @@ class Note(BaseModel):
 
 
 # ---------------------------------------------------------------- section 3: allowed hosts
+
+
+def check_host_name(host: str) -> str:
+    """``host`` unchanged if it is a plain lowercase DNS name an agent could list: what
+    ``check_allowed_host`` admits, already in its normal form, and not an IP literal
+    (OpenAgenticFramework#55: a host sent by a box or stored on a grant is never normalised, so an
+    upper-case or trailing-dot spelling is refused rather than quietly read as another host).
+    Otherwise ``ValueError``, so a request model reports ``request.validation``."""
+    try:
+        name = check_allowed_host(host)
+    except ApiError:
+        raise ValueError("not a plain host name") from None
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        if name == host:
+            return host
+    raise ValueError("not a plain host name")
+
 
 #: Names under which a host is the installation's own or a local network's, never the internet's
 #: (6.10). A name ending in one of these, or equal to it without the dot, is refused.
