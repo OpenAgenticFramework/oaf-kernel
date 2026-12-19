@@ -305,7 +305,7 @@ TABLE: dict[str, Row] = {
     "await_trigger_response": (frozenset({"triggers"}), frozenset({J}), False, ()),
     "get_run_settings": (frozenset({"api"}), frozenset({S, K}), False, ()),
     "get_web_access": (frozenset({"api"}), frozenset({S, K}), False, ()),
-    "update_web_access": (frozenset({"api"}), frozenset({S, K}), True, ()),
+    "update_web_access": (frozenset({"api"}), frozenset({S}), True, ()),  # admin, in person
     "update_run_settings": (
         frozenset({"api"}),
         frozenset({S, K}),

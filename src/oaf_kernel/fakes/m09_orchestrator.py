@@ -181,7 +181,7 @@ from oaf_kernel.contracts.m01_identity import (
     serving_operation,
 )
 from oaf_kernel.contracts.m05_tools import RouteSpec
-from oaf_kernel.contracts.m06_agents import AgentVersionRef
+from oaf_kernel.contracts.m06_agents import AgentVersionRef, HostGrant, HostGrantCreate
 from oaf_kernel.contracts.m08_workflows import WorkflowVersionRef
 from oaf_kernel.contracts.m09_orchestrator import (
     ANSWER_ACTION,
@@ -197,10 +197,12 @@ from oaf_kernel.contracts.m09_orchestrator import (
     LEASE_SECONDS,
     MAX_EVENT_PAYLOAD_BYTES,
     MAX_ITEM_REFERENCE_THRESHOLD_MB,
+    MAX_RECORDED_HOSTS,
     MAX_RUN_CAP,
     PENDING_ACTION_READ_OPERATION,
     STEP_ITEMS_ON_BEHALF_OF_OPERATION,
     AnsweredByKind,
+    AskHostResponse,
     BoxState,
     ConfirmedCall,
     CreatedByKind,
@@ -241,7 +243,10 @@ from oaf_kernel.contracts.m09_orchestrator import (
     TriggeredRunRef,
     TriggerLimits,
     TriggerResponse,
+    WebAccessMode,
+    WebAccessSettings,
     check_box_event_payload,
+    host_access_deadline,
     llm_call_started_names_a_pinned_model,
     port_inline_bytes,
 )
@@ -304,6 +309,12 @@ _RUN_MAY_CREATE: frozenset[PendingActionKind] = frozenset(
 )
 # Created only by ``begin_operation``, never through ``create_pending_action``.
 _LEDGER_KINDS: frozenset[PendingActionKind] = frozenset({"tool_approval", "unknown_outcome"})
+# Created only by ``ask_host``, never through ``create_pending_action`` (OpenAgenticFramework#55).
+_ASKED_KINDS: frozenset[PendingActionKind] = frozenset({"host_access"})
+#: A ``host_access`` card's description: the site came from the agent, never from the person.
+HOST_ACCESS_DESCRIPTION = (
+    "The agent found this address itself while working. You did not ask for it by name."
+)
 
 _KIND_OF: Mapping[str, RunKind] = {
     "agent": "agent",
@@ -337,6 +348,10 @@ OPERATIONS = frozenset(
         "await_trigger_response",
         "get_run_settings",
         "update_run_settings",
+        "get_web_access",
+        "update_web_access",
+        "ask_host",
+        "report_host_refused",
         "set_default_run_cap",
         "set_tenant_run_cap",
         "begin_operation",
@@ -477,6 +492,12 @@ class _Row:
     produced: dict[str, Any] | None = None  # the last ``run.output.produced``, the run's output
     wait_kind: str | None = None
     waiting_for_child: str | None = None
+    # OpenAgenticFramework#55: the workspace's mode, read once at ``start_run``; the run's one
+    # ``host_access`` card per host; the hosts recorded refused and denied, first seen first.
+    web_access: WebAccessMode = "listed_only"
+    host_cards: dict[str, str] = field(default_factory=dict)
+    refused_hosts: list[str] = field(default_factory=list)
+    denied_hosts: list[str] = field(default_factory=list)
 
 
 #: The pins M9 declares for a workflow's file output nodes (contract section 9).
@@ -549,6 +570,8 @@ class _Action:
     # An approved ``unknown_outcome`` allows one retry; the ``begin_operation`` that turned it
     # into ``proceed`` spends it.
     spent: bool = False
+    # A ``host_access`` card's host (OpenAgenticFramework#55).
+    host: str | None = None
 
 
 @dataclass(frozen=True)
@@ -615,6 +638,13 @@ class RouteSource(Protocol):
     async def route_specs(
         self, ctx: TenantContext, connection_ids: list[str]
     ) -> list[RouteSpec]: ...
+
+
+class HostGrants(Protocol):
+    """M06's ``add_host_grant``, which M9 calls under the answering person's session when a
+    ``host_access`` card is approved for always (OpenAgenticFramework#55)."""
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant: ...
 
 
 class FakeOrchestrator:
@@ -687,6 +717,10 @@ class FakeOrchestrator:
         self._node_connection: dict[tuple[str, str], str] = {}
         self._bound_connections: dict[str, frozenset[str]] = {}
         self.tools: RouteSource | None = None
+        # OpenAgenticFramework#55: M06 for **Always for this agent**; without it that answer is
+        # refused (``auth.forbidden``) and the card stays open. Tenant -> web access mode.
+        self.host_grants: HostGrants | None = None
+        self._web_access: dict[str, WebAccessMode] = {}
         self._assigned_by_key: dict[tuple[str, int, str], StepAssignment] = {}
         self._advanced: dict[str, set[str]] = {}  # run -> step ids already reported
         self._step_results: dict[str, list[StepResult]] = {}
@@ -1224,6 +1258,8 @@ class FakeOrchestrator:
             data_kept=kept,
             started_at=row.started_at,
             ended_at=row.ended_at,
+            refused_hosts=tuple(row.refused_hosts),
+            denied_hosts=tuple(row.denied_hosts),
         )
 
     def _emit(
@@ -1431,6 +1467,7 @@ class FakeOrchestrator:
             input={} if summary_only else dict(payload),
             run_time_s=int(limits.get("run_time_s") or DEFAULT_RUN_TIME_S),
             max_attempts=int(payload.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
+            web_access=self._web_access.get(ctx.tenant_id, "listed_only"),
         )
         row.root_run_id = row.id if parent is None else parent.root_run_id
         self._rows[row.id] = row
@@ -1655,8 +1692,11 @@ class FakeOrchestrator:
         deadline_outcome: DeadlineOutcome | None = None,
         intent_tool: ToolPin | None = None,
         intent_args: str | None = None,
+        host: str | None = None,
+        wait: bool = True,
     ) -> _Action:
-        """Create the row, write its ``created`` event and put a bound run in ``waiting``."""
+        """Create the row, write its ``created`` event and put a bound run in ``waiting``
+        (unless ``wait`` is false: a ``host_access`` card's box stays up and keeps asking)."""
         action = _Action(
             id=new_id("pact"),
             tenant=tenant,
@@ -1677,10 +1717,11 @@ class FakeOrchestrator:
             deadline_outcome=deadline_outcome,
             intent_tool=intent_tool,
             intent_args=intent_args,
+            host=host,
         )
         self._actions[action.id] = action
         self._emit_action_event(action, "created")
-        if row is not None:
+        if row is not None and wait:
             self._wait(row, "pending_action", action.id)
         return action
 
@@ -1710,6 +1751,10 @@ class FakeOrchestrator:
         row = self._rows.get(action.run_id or "")
         if row is None or row.status in TERMINAL:
             return
+        if action.kind == "host_access" and action.host is not None:
+            if action.status != "approved":
+                _record_host(row.denied_hosts, action.host)
+            return  # the run never waited: its box is still up, asking
         if action.kind == "assistant_change" and action.status == "approved" and not failed:
             # R14: the approval reaches the assistant's run as its next input.
             queue = self._inputs.setdefault(row.id, [])
@@ -2396,8 +2441,8 @@ class FakeOrchestrator:
         self._raise_if_told("create_pending_action")
         self._require(ctx, _STARTER)
         by_run = ctx.credential == "run"
-        if req.kind in _LEDGER_KINDS:
-            # Only ``begin_operation`` creates these, never this call (section 2).
+        if req.kind in _LEDGER_KINDS or req.kind in _ASKED_KINDS:
+            # Only ``begin_operation`` (or ``ask_host``) creates these, never this call (section 2).
             raise _error("pending_action.kind_not_allowed", kind=req.kind)
         if by_run:
             if req.kind not in _RUN_MAY_CREATE:
@@ -2507,6 +2552,10 @@ class FakeOrchestrator:
         if action.created_by_kind in _PERSON and action.created_by_subject == ctx.actor.id:
             # The creator rule: only a person-created action can be self-answered (R12).
             raise _error("pending_action.self_answer")
+        if answer.host_scope is not None and (
+            action.kind != "host_access" or answer.decision != "approve"
+        ):
+            raise _error("pending_action.host_scope_invalid")
         if ctx.credential == "approval_link":
             # R16: which pending action a link may answer, whether its recipient still may, and
             # whether it is unspent is M1's to decide -- M9 holds no link binding. The decision
@@ -2533,6 +2582,10 @@ class FakeOrchestrator:
         ):
             # Section 9: the values are validated against the node's ``form_schema``.
             raise _error("pending_action.form_invalid")
+        if action.kind == "host_access" and answer.host_scope == "always":
+            # Before the card changes, so a refusal by M06 (no edit rights on the agent) leaves
+            # it open and answers nothing (OpenAgenticFramework#55).
+            await self._grant_host(ctx, action)
         action.status = "rejected" if answer.decision == "reject" else "approved"
         action.answered_by = ctx.actor
         action.answered_by_kind = cast(AnsweredByKind, ctx.credential)
@@ -2866,6 +2919,105 @@ class FakeOrchestrator:
 
     # --- RunSettingsApi ------------------------------------------------------------------------
 
+    async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
+        self._raise_if_told("get_web_access")
+        self._require(ctx, frozenset({"session", "api_key"}))
+        return WebAccessSettings(mode=self._web_access.get(ctx.tenant_id, "listed_only"))
+
+    async def update_web_access(
+        self, ctx: TenantContext, settings: WebAccessSettings
+    ) -> WebAccessSettings:
+        """Who may reach which sites is a workspace admin's decision, in person: an admin or
+        owner session only, never an API key (OpenAgenticFramework#55)."""
+        self._raise_if_told("update_web_access")
+        self._require(ctx, _SESSION)
+        if not self._is_admin(ctx):
+            raise _error("auth.forbidden")
+        self._web_access[ctx.tenant_id] = settings.mode
+        return WebAccessSettings(mode=settings.mode)
+
+    def _is_admin(self, ctx: TenantContext) -> bool:
+        return any(
+            m.user_id == ctx.actor.id
+            and m.tenant_id == ctx.tenant_id
+            and not m.removed
+            and m.role in _ADMINS
+            for m in self.identity.memberships.values()
+        )
+
+    async def ask_host(
+        self, ctx: TenantContext, run_id: str, fencing: int, host: str
+    ) -> AskHostResponse:
+        self._raise_if_told("ask_host")
+        row = self._host_report_row(ctx, run_id, fencing)
+        if row.web_access != "ask":
+            return AskHostResponse(answer="denied", action_id=None)
+        action_id = row.host_cards.get(host)
+        if action_id is None:
+            now = self.clock.now()
+            run_deadline = (
+                None
+                if row.started_at is None
+                else row.started_at + timedelta(seconds=row.run_time_s)
+            )
+            action = self._new_action(
+                tenant=row.tenant,
+                kind="host_access",
+                row=row,
+                step_id=None,
+                created_by_kind="run",
+                created_by_subject=None,
+                created_by_run=row.id,
+                subject=f"Agent {row.definition.id} wants to open {host}",
+                description=HOST_ACCESS_DESCRIPTION,
+                deadline=host_access_deadline(now, run_deadline),
+                deadline_outcome="reject",
+                host=host,
+                wait=False,
+            )
+            row.host_cards[host] = action.id
+            return AskHostResponse(answer="pending", action_id=action.id)
+        action = self._actions[action_id]
+        if (
+            action.status == "open"
+            and action.deadline is not None
+            and self.clock.now() >= action.deadline
+        ):
+            self.expire(action_id)  # the deadline job, run when the box next asks
+        answers: dict[PendingActionStatus, Literal["pending", "allowed", "denied"]] = {
+            "open": "pending",
+            "approved": "allowed",
+        }
+        return AskHostResponse(answer=answers.get(action.status, "denied"), action_id=action_id)
+
+    async def report_host_refused(
+        self, ctx: TenantContext, run_id: str, fencing: int, host: str
+    ) -> None:
+        self._raise_if_told("report_host_refused")
+        row = self._host_report_row(ctx, run_id, fencing)
+        _record_host(row.refused_hosts, host)
+
+    def _host_report_row(self, ctx: TenantContext, run_id: str, fencing: int) -> _Row:
+        """The broker's two calls: the run's own credential, its current fencing, not ended."""
+        self._require(ctx, _BOX)
+        row = self._visible(ctx, run_id)
+        if self._calling_run(ctx) != row.id:
+            raise _error("auth.forbidden")
+        self._check_fencing(row, fencing)
+        if row.status in TERMINAL:
+            raise _error("run.ended")
+        return row
+
+    async def _grant_host(self, ctx: TenantContext, action: _Action) -> None:
+        row = self._rows.get(action.run_id or "")
+        if self.host_grants is None or ctx.credential != "session" or row is None:
+            raise _error("auth.forbidden")
+        assert action.host is not None  # every host_access card has one
+        await self.host_grants.add_host_grant(
+            ctx,
+            HostGrantCreate(agent_id=row.definition.id, host=action.host, from_run_id=row.id),
+        )
+
     async def get_run_settings(self, ctx: TenantContext) -> RunSettings:
         self._raise_if_told("get_run_settings")
         self._require(ctx, frozenset({"session", "api_key"}))
@@ -2997,3 +3149,9 @@ def _trigger_reference(
     if source_node_id is not None:
         reference["node_id"] = source_node_id
     return reference
+
+
+def _record_host(hosts: list[str], host: str) -> None:
+    """Record ``host`` once, first seen first, at most ``MAX_RECORDED_HOSTS``."""
+    if host not in hosts and len(hosts) < MAX_RECORDED_HOSTS:
+        hosts.append(host)

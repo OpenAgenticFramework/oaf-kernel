@@ -2356,7 +2356,8 @@ class RunSettingsApi(Protocol):
     async def update_web_access(
         self, ctx: TenantContext, settings: WebAccessSettings
     ) -> WebAccessSettings:
-        """Change the workspace's web access mode; read by runs started after it."""
+        """Change the workspace's web access mode; read by runs started after it. An admin or
+        owner session only."""
         ...
 
 
@@ -3424,9 +3425,11 @@ class OrchestratorInternalV1(Protocol):
     )
     async def get_web_access(self, request: GetWebAccessRequest) -> GetWebAccessResponse: ...
 
+    # Which sites agents may reach is an admin's decision, in person: a session only, never an API
+    # key; the implementation refuses a session below admin (OpenAgenticFramework#55).
     @operation(
         callers=frozenset({"api"}),
-        kinds=frozenset({"session", "api_key"}),
+        kinds=frozenset({"session"}),
         mutating=True,
         errors=("auth.forbidden",),
         max_body_bytes=DEFAULT_MAX_BODY_BYTES,
