@@ -2809,6 +2809,90 @@ def test_the_secret_bytes_detector_sees_a_wrapped_or_nested_field() -> None:
     assert not _secret_bytes_in(SecretStr)
 
 
+def test_a_secret_bytes_wire_field_is_refused_at_declaration() -> None:
+    """A ``SecretBytes`` wire field is refused when the contract is resolved, not at call time.
+
+    The adapter reveals a secret to its raw bytes before serialising (``_wire`` -> ``_reveal`` ->
+    ``to_jsonable_python``), and a key, seed or sealed blob is arbitrary bytes, so a value that is
+    not valid UTF-8 raises ``UnicodeDecodeError`` on the wire (oaf-kernel#63). A wire model
+    therefore carries bytes as base64 text (``Base64Bytes``, or a ``SecretStr`` holding base64 on a
+    ``returns_secret`` operation), and ``declared_operations`` refuses ``SecretBytes`` before any
+    value can reach the wire, naming the field and the base64 alternative.
+    """
+
+    non_utf8 = SecretBytes(b"\xde\xad\xbe\xef")  # a key need not be UTF-8 text
+
+    class RequestWithSecretBytes(BaseModel):
+        payload: SecretBytes
+
+    class ResponseWithSecretBytes(BaseModel):
+        payload: SecretBytes
+
+    class NestedSecretBytes(BaseModel):
+        inner: RequestWithSecretBytes
+
+    class Response(BaseModel):
+        ok: bool
+
+    # The value that used to fail only at serialisation: constructing it is fine, declaring it is
+    # what the adapter now refuses.
+    assert (
+        RequestWithSecretBytes(payload=non_utf8).payload.get_secret_value() == b"\xde\xad\xbe\xef"
+    )
+
+    @contract(module="m99_secret_bytes_request", major=1)
+    class _RequestProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: RequestWithSecretBytes) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_RequestProbe)
+    message = str(raised.value)
+    assert "RequestWithSecretBytes.payload" in message
+    assert "base64" in message
+
+    @contract(module="m99_secret_bytes_response", major=1)
+    class _ResponseProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: Response) -> ResponseWithSecretBytes: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_ResponseProbe)
+    assert "ResponseWithSecretBytes.payload" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+    @contract(module="m99_secret_bytes_nested", major=1)
+    class _NestedProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: NestedSecretBytes) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_NestedProbe)
+    assert "NestedSecretBytes.inner" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+
 # The field forms a wire model may use. Anything outside this set fails the test below rather than
 # reaching the annotation walker, which is what makes that walker sufficient: the models are
 # produced here, so the input is constrained instead of the reader being taught every form.
