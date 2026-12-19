@@ -23,11 +23,13 @@ import re
 from collections.abc import AsyncIterator, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol, Self, cast, get_args
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -45,7 +47,7 @@ from pydantic_core import CoreSchema
 
 from oaf_kernel.context import Actor, TenantContext
 from oaf_kernel.contracts.m01_identity import ActionSpec, OperationReads
-from oaf_kernel.contracts.m06_agents import ChangedElement
+from oaf_kernel.contracts.m06_agents import ChangedElement, check_host_name
 from oaf_kernel.contracts.m08_workflows import NodeKindRef
 from oaf_kernel.contracts.m11_triggers import TriggerTarget
 from oaf_kernel.contracts.m18_files import FileRef
@@ -181,6 +183,22 @@ __all__ = [
     "ConfirmedCatalogueImport",
     "PendingActionFilter",
     "PendingActionKind",
+    "WebAccessMode",
+    "WebAccessSettings",
+    "HostAccessAnswer",
+    "HostScope",
+    "HostName",
+    "MAX_RECORDED_HOSTS",
+    "HOST_ACCESS_DEADLINE_S",
+    "HOST_ACCESS_DEADLINE_MARGIN_S",
+    "host_access_deadline",
+    "AskHostRequest",
+    "AskHostResponse",
+    "ReportHostRefusedRequest",
+    "GetWebAccessRequest",
+    "GetWebAccessResponse",
+    "UpdateWebAccessRequest",
+    "UpdateWebAccessResponse",
     "PendingActionStatus",
     "PendingActions",
     "QueueHealth",
@@ -247,7 +265,13 @@ RunKind = Literal["agent", "workflow", "diagnostic", "system"]  # section 1 ``ru
 DefinitionKind = Literal["agent", "workflow", "quick_agent", "diagnostic", "assistant", "system"]
 BoxState = Literal["started", "exited", "lost"]  # a report to M9, not a box status
 PendingActionKind = Literal[
-    "tool_approval", "workflow_approval", "form", "assistant_change", "unknown_outcome"
+    "tool_approval",
+    "workflow_approval",
+    "form",
+    "assistant_change",
+    "unknown_outcome",
+    # OpenAgenticFramework#55: may the run open a site it found itself. Made only by ``ask_host``.
+    "host_access",
 ]
 PendingActionStatus = Literal["open", "approved", "rejected", "expired", "cancelled"]
 DeadlineOutcome = Literal["reject", "approve", "fail_run"]
@@ -405,6 +429,8 @@ ERROR_CODES: dict[str, int] = {
     "pending_action.deadline_invalid": 400,
     "pending_action.deadline_outcome_not_allowed": 403,
     "pending_action.changed_since_approval": 409,
+    # OpenAgenticFramework#55: host_scope set on anything but approving a host_access card.
+    "pending_action.host_scope_invalid": 422,
     "run_settings.retention_out_of_range": 400,
     "run_settings.cap_out_of_range": 400,
     # Slices 3 and 4 (S30-8): ``startRun``'s replay-safe key and the one-run-per-thread lock.
@@ -872,6 +898,72 @@ class StartRunRequest(BaseModel):
         return self
 
 
+# ------------------------------------------------------- web access (OpenAgenticFramework#55)
+
+#: The workspace's web access mode. ``listed_only`` is today's behaviour and what a workspace with
+#: no value reads; a new workspace is created with ``ask`` by the store, never by a default here.
+WebAccessMode = Literal["any_public", "ask", "listed_only", "none"]
+#: ``ask_host``'s answer.
+HostAccessAnswer = Literal["pending", "allowed", "denied"]
+#: Approving a ``host_access`` card: for this run, or a grant on the agent (M06).
+HostScope = Literal["once", "always"]
+#: ``Run.refused_hosts`` and ``Run.denied_hosts`` keep at most this many hosts each.
+MAX_RECORDED_HOSTS = 64
+#: A ``host_access`` card's deadline: this long, or the run's remaining time less the margin.
+HOST_ACCESS_DEADLINE_S = 600
+HOST_ACCESS_DEADLINE_MARGIN_S = 60
+
+
+def host_access_deadline(now: datetime, run_deadline: datetime | None) -> datetime:
+    """A ``host_access`` card's deadline: ``HOST_ACCESS_DEADLINE_S`` from ``now``, or
+    ``HOST_ACCESS_DEADLINE_MARGIN_S`` before the run's own deadline, whichever is sooner, and never
+    before ``now`` (a run with under a minute left gets a card that resolves as a deny at once)."""
+    deadline = now + timedelta(seconds=HOST_ACCESS_DEADLINE_S)
+    if run_deadline is not None:
+        deadline = min(deadline, run_deadline - timedelta(seconds=HOST_ACCESS_DEADLINE_MARGIN_S))
+    return max(deadline, now)
+
+
+#: A host a box names: a plain lowercase DNS name, M06's ``allowed_hosts`` rule, never normalised.
+HostName = Annotated[str, AfterValidator(check_host_name)]
+
+
+class WebAccessSettings(BaseModel):
+    """The workspace's web access setting. Its own setting, not a ``RunSettings`` field, so a
+    client that does not know it can never change it."""
+
+    model_config = _MODEL
+
+    mode: WebAccessMode = "listed_only"
+
+
+class AskHostRequest(BaseModel):
+    """``ask_host`` (OpenAgenticFramework#55): may the run reach ``host``."""
+
+    model_config = _MODEL
+
+    run_id: str
+    fencing: int = Field(ge=1)
+    host: HostName
+
+
+class AskHostResponse(BaseModel):
+    model_config = _MODEL
+
+    answer: HostAccessAnswer
+    action_id: str | None  # the run's card for the host; None when no card was made
+
+
+class ReportHostRefusedRequest(BaseModel):
+    """``report_host_refused`` (OpenAgenticFramework#55): the broker refused ``host``."""
+
+    model_config = _MODEL
+
+    run_id: str
+    fencing: int = Field(ge=1)
+    host: HostName
+
+
 class Run(BaseModel):
     model_config = _MODEL
 
@@ -900,6 +992,15 @@ class Run(BaseModel):
     ended_at: AwareDatetime | None
     #: Slices 3 and 4 (S30-2): the M06 thread the run continues, or ``None``. Additive.
     thread_id: str | None = Field(default=None, min_length=1)
+    #: OpenAgenticFramework#55, additive: hosts the broker refused, and hosts whose card was denied
+    #: or ran out, first seen first, each once, at most ``MAX_RECORDED_HOSTS``.
+    #: Left out of a dump when empty, so a reader on an older kernel still reads the run.
+    refused_hosts: tuple[str, ...] = Field(
+        default=(), max_length=MAX_RECORDED_HOSTS, exclude_if=lambda v: not v
+    )
+    denied_hosts: tuple[str, ...] = Field(
+        default=(), max_length=MAX_RECORDED_HOSTS, exclude_if=lambda v: not v
+    )
 
 
 class RunFilter(BaseModel):
@@ -1693,6 +1794,9 @@ class PendingActionAnswer(BaseModel):
     decision: AnswerDecision
     comment: str | None = None
     form_values: dict[str, Any] | None = None
+    #: OpenAgenticFramework#55: only when approving a ``host_access`` card (none means ``once``);
+    #: anywhere else ``pending_action.host_scope_invalid``, which only M9 can tell.
+    host_scope: HostScope | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 # Section 3's row the answer routes check. ``approvePendingAction`` and ``rejectPendingAction`` both
@@ -2042,6 +2146,24 @@ class BoxReports(Protocol):
         # oaf-runner.
         ...
 
+    async def ask_host(
+        self, ctx: TenantContext, run_id: str, fencing: int, host: str
+    ) -> AskHostResponse:
+        """May the run reach ``host`` (amended 2026-12-19, OpenAgenticFramework#55). Under ``ask``,
+        opens the run's one ``host_access`` card for the host, or answers from it; under any
+        other mode ``denied`` with no card. A card born at or past its deadline is denied at once.
+        Idempotent per (run, host); a stale fencing is refused."""
+        # Kinds: run. Callers: oaf-runner (the broker).
+        ...
+
+    async def report_host_refused(
+        self, ctx: TenantContext, run_id: str, fencing: int, host: str
+    ) -> None:
+        """The broker refused ``host`` for the run (amended 2026-12-19, OpenAgenticFramework#55):
+        recorded once in ``Run.refused_hosts``, at most ``MAX_RECORDED_HOSTS``."""
+        # Kinds: run. Callers: oaf-runner (the broker).
+        ...
+
 
 class OperationLedger(Protocol):
     async def begin_operation(self, ctx: TenantContext, intent: OperationIntent) -> LedgerDecision:
@@ -2229,6 +2351,18 @@ class RunSettingsApi(Protocol):
         as an object, allow-listed (ruling R9)."""
         # Kinds: session (operator, checked by M01.require_operator); installation scope.
         # Callers: oaf-orchestrator (behind ``setWorkspaceRunCap``).
+        ...
+
+    async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
+        """The workspace's web access mode (amended 2026-12-19, OpenAgenticFramework#55);
+        ``listed_only`` when it has none."""
+        ...
+
+    async def update_web_access(
+        self, ctx: TenantContext, settings: WebAccessSettings
+    ) -> WebAccessSettings:
+        """Change the workspace's web access mode; read by runs started after it. An admin or
+        owner session only."""
         ...
 
 
@@ -2721,6 +2855,26 @@ class AwaitTriggerResponseResponse(BaseModel):
 # Settings
 
 
+class GetWebAccessRequest(BaseModel):
+    """No fields: the tenant is the credential's."""
+
+    model_config = _MODEL
+
+
+class GetWebAccessResponse(WebAccessSettings):
+    pass
+
+
+class UpdateWebAccessRequest(BaseModel):
+    model_config = _MODEL
+
+    settings: WebAccessSettings
+
+
+class UpdateWebAccessResponse(WebAccessSettings):
+    pass
+
+
 class GetRunSettingsRequest(BaseModel):
     """No fields: the tenant is the credential's."""
 
@@ -3001,6 +3155,30 @@ class OrchestratorInternalV1(Protocol):
     async def claim_is_current(self, request: ClaimIsCurrentRequest) -> ClaimCurrent: ...
 
     @operation(
+        callers=frozenset({"runner"}),
+        kinds=frozenset({"run"}),
+        mutating=True,  # may open the run's card for the host
+        # Never deduplicated: every poll for one host has the same logical key, and a stored
+        # ``pending`` replayed to a later poll would hide the person's answer. One card per run
+        # and host makes the call safe to repeat.
+        deduplicated=False,
+        errors=("run.not_found", "run.ended", "run_operation.stale_fencing", "auth.forbidden"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def ask_host(self, request: AskHostRequest) -> AskHostResponse: ...
+
+    @operation(
+        callers=frozenset({"runner"}),
+        kinds=frozenset({"run"}),
+        mutating=True,
+        errors=("run.not_found", "run.ended", "run_operation.stale_fencing", "auth.forbidden"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def report_host_refused(self, request: ReportHostRefusedRequest) -> Done: ...
+
+    @operation(
         callers=frozenset({"api"}),
         kinds=None,  # installation-wide, generation digests only: no tenant credential or data
         mutating=False,
@@ -3245,6 +3423,30 @@ class OrchestratorInternalV1(Protocol):
         returns_secret=False,
     )
     async def set_tenant_run_cap(self, request: SetTenantRunCapRequest) -> Done: ...
+
+    @operation(
+        callers=frozenset({"api"}),
+        kinds=frozenset({"session", "api_key"}),
+        mutating=False,
+        errors=("auth.forbidden",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def get_web_access(self, request: GetWebAccessRequest) -> GetWebAccessResponse: ...
+
+    # Which sites agents may reach is an admin's decision, in person: a session only, never an API
+    # key; the implementation refuses a session below admin (OpenAgenticFramework#55).
+    @operation(
+        callers=frozenset({"api"}),
+        kinds=frozenset({"session"}),
+        mutating=True,
+        errors=("auth.forbidden",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def update_web_access(
+        self, request: UpdateWebAccessRequest
+    ) -> UpdateWebAccessResponse: ...
 
     # ------------------------------------------------------------ step work (phase 4)
 

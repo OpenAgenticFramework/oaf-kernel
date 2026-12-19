@@ -1168,3 +1168,72 @@ async def test_the_fake_refuses_an_input_schema_the_kernel_refuses_and_freezes_a
     ctx = await harness.caller()
     frozen = await harness.agents.get_frozen(ctx, published.version)
     assert frozen.input_schema == schema
+
+
+# --- host grants (OpenAgenticFramework#55) ---------------------------------------------------
+
+
+async def test_host_grants_are_added_once_listed_and_revoked() -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrantCreate
+
+    harness = FakeAgentsHarness()
+    agent = await harness.create("Feed")
+    ctx = await harness.caller()
+    request = HostGrantCreate(agent_id=agent, host="mistral.ai", from_run_id="run_1")
+    first = await harness.agents.add_host_grant(ctx, request)
+    await harness.advance(timedelta(minutes=1))
+    again = await harness.agents.add_host_grant(
+        ctx, request.model_copy(update={"from_run_id": "run_2"})
+    )
+    assert again == first  # one per agent and host: the first stays
+    assert (first.host, first.from_run_id, first.granted_by) == ("mistral.ai", "run_1", ctx.actor)
+    assert await harness.agents.list_host_grants(ctx, agent) == [first]
+    await harness.agents.revoke_host_grant(ctx, agent, "mistral.ai")
+    assert await harness.agents.list_host_grants(ctx, agent) == []
+    with pytest.raises(ApiError) as missing:
+        await harness.agents.revoke_host_grant(ctx, agent, "mistral.ai")
+    assert (missing.value.code, missing.value.status) == ("agent.host_grant_not_found", 404)
+    actions = [entry.action for entry in harness.agents.audit]
+    assert "agents.host_grant.added" in actions and "agents.host_grant.revoked" in actions
+
+
+async def test_a_session_that_may_not_edit_the_agent_adds_no_grant() -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrantCreate
+
+    harness = FakeAgentsHarness()
+    agent = await harness.create("Feed")
+    other = await harness.as_user("usr_other", "builder").caller()
+    with pytest.raises(ApiError) as refused:
+        await harness.agents.add_host_grant(
+            other, HostGrantCreate(agent_id=agent, host="mistral.ai", from_run_id="run_1")
+        )
+    assert refused.value.code in {"auth.forbidden", "agent.not_found"}
+    with pytest.raises(ApiError):
+        await harness.agents.revoke_host_grant(other, agent, "mistral.ai")
+    assert await harness.agents.list_host_grants(await harness.caller(), agent) == []
+
+
+async def test_a_grant_on_an_unknown_agent_is_agent_not_found() -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrantCreate
+
+    harness = FakeAgentsHarness()
+    ctx = await harness.caller()
+    with pytest.raises(ApiError) as missing:
+        await harness.agents.add_host_grant(
+            ctx, HostGrantCreate(agent_id="agt_missing", host="mistral.ai", from_run_id="run_1")
+        )
+    assert missing.value.code == "agent.not_found"
+
+
+async def test_add_host_grant_over_the_internal_listener_uses_the_bound_session() -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrantCreate
+
+    harness = FakeAgentsHarness()
+    agent = await harness.create("Feed")
+    ctx = await harness.caller()
+    request = HostGrantCreate(agent_id=agent, host="mistral.ai", from_run_id="run_1")
+    with pytest.raises(RuntimeError, match="bound credential"):
+        await harness.world.agents_internal.add_host_grant(request)
+    with bind_credential(ctx):
+        grant = await harness.world.agents_internal.add_host_grant(request)
+    assert (grant.host, grant.granted_by) == ("mistral.ai", ctx.actor)

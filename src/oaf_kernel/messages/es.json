@@ -480,5 +480,12 @@
   "connection.imports_not_allowed": "La clave de esta conexión solo la pueden usar sus propias herramientas. Pide al dueño de la conexión o a un administrador que permita operaciones de API importadas.",
   "tool.address_literal": "Usa un nombre de host, no una dirección IP: la plataforma solo llega a hosts con nombre.",
   "tool.host_not_allowed": "Este agente no puede llegar a ese host. Agrégalo a los hosts permitidos del agente.",
-  "tool.redirect_refused": "El sitio redirigió a una dirección a la que este agente no puede llegar."
+  "tool.redirect_refused": "El sitio redirigió a una dirección a la que este agente no puede llegar.",
+  "tool.host_denied": "La persona no permitió que este agente abriera ese sitio.",
+  "tool.page_not_found": "No se encontró la página (HTTP {status}).",
+  "tool.page_refused": "El sitio rechazó la solicitud (HTTP {status}).",
+  "broker.host_access_pending": "oaf-broker: esperando que una persona permita este sitio. Envía la solicitud de nuevo.",
+  "broker.host_denied": "oaf-broker: la persona no permitió este sitio para esta ejecución.",
+  "agent.host_grant_not_found": "Este agente no tiene un permiso guardado para ese sitio.",
+  "pending_action.host_scope_invalid": "Una vez o siempre solo se aplica al permitir un sitio."
 }

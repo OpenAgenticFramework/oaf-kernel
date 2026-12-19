@@ -89,6 +89,8 @@ from oaf_kernel.contracts.m06_agents import (
     CompatibilityProblem,
     ConversationTurn,
     FrozenAgent,
+    HostGrant,
+    HostGrantCreate,
     IngestionOutcome,
     KnowledgeMode,
     MemorySettings,
@@ -431,6 +433,8 @@ class FakeAgents:
         self._undo: dict[str, tuple[str, str, str]] = {}  # request id -> (run, operation, agent)
         self._assistant_runs: dict[tuple[str, str], str] = {}  # (tenant, run) -> on-behalf-of user
         self._template_edited: set[str] = set()
+        # OpenAgenticFramework#55: (tenant, agent) -> host -> its grant, in the order added.
+        self._host_grants: dict[tuple[str, str], dict[str, HostGrant]] = {}
         self._fail_next: dict[str, str] = {}
         self._row_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._move_delays: list[asyncio.Event] = []
@@ -1208,6 +1212,55 @@ class FakeAgents:
             )
         await self._follow_triggers(ctx, row)
         return self._view(row, await self._locks.load(self._lock_key(row)))
+
+    # --- host grants (OpenAgenticFramework#55) ----------------------------------------------
+
+    async def list_host_grants(self, ctx: TenantContext, agent_id: str) -> list[HostGrant]:
+        self._enter("list_host_grants", agent_id)
+        caller = await self._caller(ctx, "listAgentHostGrants")
+        row = self._agent(ctx, agent_id)
+        self._authorized(caller, "agent.read", row)
+        return list(self._host_grants.get((ctx.tenant_id, agent_id), {}).values())
+
+    async def revoke_host_grant(self, ctx: TenantContext, agent_id: str, host: str) -> None:
+        self._enter("revoke_host_grant", agent_id, host)
+        caller = await self._caller(ctx, "revokeAgentHostGrant")
+        row = self._agent(ctx, agent_id)
+        self._authorized(caller, "agent.edit", row)
+        grants = self._host_grants.get((ctx.tenant_id, agent_id), {})
+        if grants.pop(host, None) is None:
+            raise _error("agent.host_grant_not_found")
+        self._record(ctx, caller, "agents.host_grant.revoked", "agent", agent_id, {"host": host})
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
+        """M9's call when a person answers **Always for this agent**: that person's session, so
+        the edit-rights check is theirs. One grant per agent and host; a repeat returns it."""
+        self._enter("add_host_grant", request.agent_id, request.host)
+        if ctx.credential != "session":
+            raise _error("auth.forbidden")
+        caller = await self._caller(ctx, "addAgentHostGrant")
+        row = self._agent(ctx, request.agent_id)
+        self._authorized(caller, "agent.edit", row)
+        grants = self._host_grants.setdefault((ctx.tenant_id, request.agent_id), {})
+        if (existing := grants.get(request.host)) is not None:
+            return existing
+        grant = HostGrant(
+            agent_id=request.agent_id,
+            host=request.host,
+            granted_by=ctx.actor,
+            granted_at=self.clock.now(),
+            from_run_id=request.from_run_id,
+        )
+        grants[request.host] = grant
+        self._record(
+            ctx,
+            caller,
+            "agents.host_grant.added",
+            "agent",
+            request.agent_id,
+            {"host": request.host, "from_run_id": request.from_run_id},
+        )
+        return grant
 
     async def classify_change(
         self, ctx: TenantContext, agent_id: str, operation_id: str, body: dict[str, Any]
@@ -2233,7 +2286,8 @@ class FakeThreads:
 
 
 class FakeAgentsInternal:
-    """``AgentsInternalV1.approval_view`` over a ``FakeAgents`` (oaf-kernel#228).
+    """``AgentsInternalV1.approval_view`` (oaf-kernel#228) and ``add_host_grant``
+    (OpenAgenticFramework#55) over a ``FakeAgents``.
 
     The receiving half of the confirmation read M09 makes while creating an ``assistant_change``
     whose target is an agent (R26): M09 runs in ``oaf-orchestrator``, so it reaches this read over
@@ -2261,3 +2315,10 @@ class FakeAgentsInternal:
         with serving_confirmed_read(request.operation_id, confirmed):
             view = await self.agents.approval_view(ctx, request.agent_id, request.revision)
         return ApprovalViewResponse(view=view)
+
+    async def add_host_grant(self, request: HostGrantCreate) -> HostGrant:
+        """M9's **Always for this agent** (OpenAgenticFramework#55), under the bound session."""
+        ctx = current_tenant_context.get()
+        if ctx is None:
+            raise RuntimeError("FakeAgentsInternal is called with a bound credential")
+        return await self.agents.add_host_grant(ctx, request)

@@ -750,6 +750,8 @@ SLICE_MODELS: tuple[type[BaseModel], ...] = (
     m06_agents.ChangeClass,  # OpenAgenticFramework#597
     m06_agents.ChangedElement,
     m06_agents.ClassifyChangeRequest,
+    m06_agents.HostGrant,  # OpenAgenticFramework#55
+    m06_agents.HostGrantCreate,
     m06_agents.RollbackAgentRequest,
     AgentConfiguration,
     AgentExample,

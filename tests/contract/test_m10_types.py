@@ -913,12 +913,24 @@ SECTION_5_BOX_AND_BROKER: tuple[tuple[str, int, str, str], ...] = (
         "oaf-broker: the service redirected to a destination this route does not allow.",
         "oaf-broker: el servicio redirigió a una dirección no permitida para este destino.",
     ),
+    (  # OpenAgenticFramework#55: a site the person has not answered yet, or denied
+        "broker.host_access_pending",
+        409,
+        "oaf-broker: waiting for a person to allow this site. Send the request again.",
+        "oaf-broker: esperando que una persona permita este sitio. Envía la solicitud de nuevo.",
+    ),
+    (
+        "broker.host_denied",
+        403,
+        "oaf-broker: the person did not allow this site for this run.",
+        "oaf-broker: la persona no permitió este sitio para esta ejecución.",
+    ),
 )
 
 
 def test_every_box_and_broker_code_has_en_and_es_and_the_contract_status() -> None:
     en, es = load_messages("en"), load_messages("es")
-    assert len({row[0] for row in SECTION_5_BOX_AND_BROKER}) == len(SECTION_5_BOX_AND_BROKER) == 28
+    assert len({row[0] for row in SECTION_5_BOX_AND_BROKER}) == len(SECTION_5_BOX_AND_BROKER) == 30
     for code, status, english, spanish in SECTION_5_BOX_AND_BROKER:
         # The code rides along in each tuple, so a failure names the key that is wrong or missing.
         assert (code, en.get(code)) == (code, english)
@@ -935,7 +947,7 @@ def test_every_box_and_broker_code_has_en_and_es_and_the_contract_status() -> No
 
 def test_broker_messages_start_with_oaf_broker_prefix() -> None:
     broker = [row[0] for row in SECTION_5_BOX_AND_BROKER if row[0].startswith("broker.")]
-    assert len(broker) == 20
+    assert len(broker) == 22
     for language in ("en", "es"):
         messages = load_messages(language)
         catalogued = sorted(c for c in messages if c.startswith("broker."))
@@ -1704,3 +1716,35 @@ def test_running_images_answer_is_services_and_host_presence() -> None:
         HostImage.model_validate({"digest": "busybox:1.36", "present": True})
     with pytest.raises(ValidationError):
         RunningImages.model_validate({"services": [], "images": [], "host": "x"})
+
+
+# ------------------------------------------------ BoxSpec.web_access (OpenAgenticFramework#55)
+
+
+def test_box_spec_web_access_defaults_to_none_and_is_left_out_of_the_dump() -> None:
+    assert _box_spec().web_access is None
+    assert "web_access" not in _box_spec().model_dump(mode="json")
+    dumped = _box_spec(web_access="ask").model_dump(mode="json")
+    assert dumped["web_access"] == "ask"
+    assert BoxSpec.model_validate({**dumped, "run_token": "planted-token"}).web_access == "ask"
+    with pytest.raises(ValidationError):
+        _box_spec(web_access="everything")
+
+
+@pytest.mark.parametrize("kind", ["agent", "engine_a", "workflow"])
+def test_box_spec_web_access_on_agent_engine_and_workflow_boxes(kind: str) -> None:
+    assert _box_spec(kind=kind, web_access="any_public").web_access == "any_public"
+
+
+@pytest.mark.parametrize("kind", ["system", "diagnostic"])
+def test_box_spec_web_access_refused_on_system_and_diagnostic_boxes(kind: str) -> None:
+    assert _box_spec(kind=kind).web_access is None
+    with pytest.raises(ValidationError):
+        _box_spec(kind=kind, web_access="ask")
+
+
+def test_free_wildcard_route_is_free_star_and_never_a_listed_host() -> None:
+    from oaf_kernel.contracts.m10_runner import FREE_WILDCARD_ROUTE
+
+    assert FREE_WILDCARD_ROUTE == "free.*"
+    assert free_route_host(FREE_WILDCARD_ROUTE, ["example.com"]) is None

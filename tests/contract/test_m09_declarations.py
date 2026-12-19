@@ -57,7 +57,14 @@ SECTION_2_METHODS: dict[str, frozenset[str]] = {
         }
     ),
     "RunEvents": frozenset({"append_events", "read_events"}),
-    "BoxReports": frozenset({"report_box_state", "claim_is_current"}),
+    "BoxReports": frozenset(
+        {
+            "report_box_state",
+            "claim_is_current",
+            "ask_host",  # amended 2026-12-19, OpenAgenticFramework#55
+            "report_host_refused",  # amended 2026-12-19, OpenAgenticFramework#55
+        }
+    ),
     "OperationLedger": frozenset(
         {"begin_operation", "complete_operation", "get_operation", "list_run_operations"}
     ),
@@ -74,7 +81,14 @@ SECTION_2_METHODS: dict[str, frozenset[str]] = {
         {"start_triggered_run", "get_triggered_run", "await_trigger_response"}
     ),
     "RunSettingsApi": frozenset(
-        {"get_run_settings", "update_run_settings", "set_default_run_cap", "set_tenant_run_cap"}
+        {
+            "get_run_settings",
+            "update_run_settings",
+            "set_default_run_cap",
+            "set_tenant_run_cap",
+            "get_web_access",  # amended 2026-12-19, OpenAgenticFramework#55
+            "update_web_access",  # amended 2026-12-19, OpenAgenticFramework#55
+        }
     ),
     "StepWork": frozenset({"get_step_work", "report_step_result", "get_step_items"}),
 }
@@ -191,6 +205,18 @@ TABLE: dict[str, Row] = {
         ("run_operation.stale_fencing",),
     ),
     "claim_is_current": (frozenset({"runner"}), None, False, ()),
+    "ask_host": (
+        frozenset({"runner"}),
+        frozenset({R}),
+        True,
+        ("run.not_found", "run.ended", "run_operation.stale_fencing"),
+    ),
+    "report_host_refused": (
+        frozenset({"runner"}),
+        frozenset({R}),
+        True,
+        ("run.not_found", "run.ended", "run_operation.stale_fencing"),
+    ),
     "generations_in_use": (frozenset({"api"}), None, False, ()),
     "begin_operation": (
         frozenset({"orchestrator"}),
@@ -278,6 +304,8 @@ TABLE: dict[str, Row] = {
     "get_triggered_run": (frozenset({"triggers"}), frozenset({J}), False, ()),
     "await_trigger_response": (frozenset({"triggers"}), frozenset({J}), False, ()),
     "get_run_settings": (frozenset({"api"}), frozenset({S, K}), False, ()),
+    "get_web_access": (frozenset({"api"}), frozenset({S, K}), False, ()),
+    "update_web_access": (frozenset({"api"}), frozenset({S}), True, ()),  # admin, in person
     "update_run_settings": (
         frozenset({"api"}),
         frozenset({S, K}),
@@ -386,8 +414,9 @@ def test_every_section_2_method_is_a_declared_operation() -> None:
     section_2 = frozenset().union(*SECTION_2_METHODS.values())
     assert set(_ops()) == section_2 == set(TABLE)
     # 29 through phase 3, plus the three step-work operations, plus list_run_steps (glue#356),
-    # plus list_run_operations (oaf-kernel#253)
-    assert len(_ops()) == 35
+    # plus list_run_operations (oaf-kernel#253), plus ask_host, report_host_refused,
+    # get_web_access and update_web_access (OpenAgenticFramework#55)
+    assert len(_ops()) == 39
 
 
 @pytest.mark.parametrize("name", sorted(TABLE))
@@ -536,8 +565,10 @@ def test_every_operation_states_every_field_at_its_declaration() -> None:
                             stated[member.name] = {kw.arg for kw in dec.keywords if kw.arg}
     assert set(stated) == set(TABLE)
     keywords = {"callers", "kinds", "mutating", "errors", "max_body_bytes", "returns_secret"}
+    # ``ask_host`` also states that it is never deduplicated (OpenAgenticFramework#55).
+    also = {"ask_host": {"deduplicated"}}
     for name, found in stated.items():
-        assert found == keywords, name
+        assert found == keywords | also.get(name, set()), name
 
 
 def _camel(name: str) -> str:
@@ -581,6 +612,7 @@ WRAPPED = {
     "cancel_runs_of": "Cancelled",
     "export_runs_for_tenant": "RunExportBatch",
     "report_box_state": "Done",
+    "report_host_refused": "Done",
     "consume_approved_action": "Done",
     "set_default_run_cap": "Done",
     "set_tenant_run_cap": "Done",
@@ -664,3 +696,10 @@ def test_the_declaration_mounts_on_a_listener() -> None:
             context_resolver=_never_resolves,
             idempotency_schema="m09_test",
         )
+
+
+def test_ask_host_is_never_deduplicated() -> None:
+    """Every poll for one host carries the same logical key; a stored ``pending`` replayed for a
+    later poll would hide the person's answer for ever (OpenAgenticFramework#55, review round 1).
+    One card per run and host already makes the call safe to repeat."""
+    assert _ops()["ask_host"].spec.deduplicated is False
