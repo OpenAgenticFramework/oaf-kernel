@@ -480,5 +480,12 @@
   "connection.imports_not_allowed": "This connection's key may only be used by its own tools. Ask the connection's owner or an admin to allow imported API operations.",
   "tool.address_literal": "Use a host name, not an IP address: the platform reaches named hosts only.",
   "tool.host_not_allowed": "This agent may not reach that host. Add it to the agent's allowed hosts.",
-  "tool.redirect_refused": "The site redirected to an address this agent may not reach."
+  "tool.redirect_refused": "The site redirected to an address this agent may not reach.",
+  "tool.host_denied": "The person did not allow this agent to open that site.",
+  "tool.page_not_found": "The page was not found (HTTP {status}).",
+  "tool.page_refused": "The site refused the request (HTTP {status}).",
+  "broker.host_access_pending": "oaf-broker: waiting for a person to allow this site. Send the request again.",
+  "broker.host_denied": "oaf-broker: the person did not allow this site for this run.",
+  "agent.host_grant_not_found": "This agent has no saved permission for that site.",
+  "pending_action.host_scope_invalid": "Once or always applies only when allowing a site."
 }

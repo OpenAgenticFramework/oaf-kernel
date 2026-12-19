@@ -184,6 +184,11 @@ M09_CODES: tuple[tuple[str, str, str], ...] = (
         "This conversation already has a run in progress. Wait for it to finish.",
         "Esta conversación ya tiene una ejecución en curso. Espera a que termine.",
     ),
+    (  # OpenAgenticFramework#55
+        "pending_action.host_scope_invalid",
+        "Once or always applies only when allowing a site.",
+        "Una vez o siempre solo se aplica al permitir un sitio.",
+    ),
 )
 
 _IDS = [code for code, _, _ in M09_CODES]
@@ -192,8 +197,8 @@ _IDS = [code for code, _, _ in M09_CODES]
 def test_table_has_the_34_section_5_codes_once_each():
     # Section 5 lists 35 codes with slices 3 and 4's two (S30-8); run.event_cursor_invalid
     # belongs to oaf-kernel#19.
-    assert len(_IDS) == 34
-    assert len(set(_IDS)) == 34
+    assert len(_IDS) == 35
+    assert len(set(_IDS)) == 35
     assert "run.event_cursor_invalid" not in _IDS
 
 
@@ -202,6 +207,7 @@ def test_the_slice_codes_carry_their_rows_status():
 
     assert ERROR_CODES["run.idempotency_conflict"] == 409
     assert ERROR_CODES["thread.busy"] == 409
+    assert ERROR_CODES["pending_action.host_scope_invalid"] == 422
 
 
 @pytest.mark.parametrize(("code", "en", "es"), M09_CODES, ids=_IDS)

@@ -913,12 +913,24 @@ SECTION_5_BOX_AND_BROKER: tuple[tuple[str, int, str, str], ...] = (
         "oaf-broker: the service redirected to a destination this route does not allow.",
         "oaf-broker: el servicio redirigió a una dirección no permitida para este destino.",
     ),
+    (  # OpenAgenticFramework#55: a site the person has not answered yet, or denied
+        "broker.host_access_pending",
+        409,
+        "oaf-broker: waiting for a person to allow this site. Send the request again.",
+        "oaf-broker: esperando que una persona permita este sitio. Envía la solicitud de nuevo.",
+    ),
+    (
+        "broker.host_denied",
+        403,
+        "oaf-broker: the person did not allow this site for this run.",
+        "oaf-broker: la persona no permitió este sitio para esta ejecución.",
+    ),
 )
 
 
 def test_every_box_and_broker_code_has_en_and_es_and_the_contract_status() -> None:
     en, es = load_messages("en"), load_messages("es")
-    assert len({row[0] for row in SECTION_5_BOX_AND_BROKER}) == len(SECTION_5_BOX_AND_BROKER) == 28
+    assert len({row[0] for row in SECTION_5_BOX_AND_BROKER}) == len(SECTION_5_BOX_AND_BROKER) == 30
     for code, status, english, spanish in SECTION_5_BOX_AND_BROKER:
         # The code rides along in each tuple, so a failure names the key that is wrong or missing.
         assert (code, en.get(code)) == (code, english)
@@ -935,7 +947,7 @@ def test_every_box_and_broker_code_has_en_and_es_and_the_contract_status() -> No
 
 def test_broker_messages_start_with_oaf_broker_prefix() -> None:
     broker = [row[0] for row in SECTION_5_BOX_AND_BROKER if row[0].startswith("broker.")]
-    assert len(broker) == 20
+    assert len(broker) == 22
     for language in ("en", "es"):
         messages = load_messages(language)
         catalogued = sorted(c for c in messages if c.startswith("broker."))

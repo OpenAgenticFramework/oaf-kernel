@@ -781,6 +781,9 @@ ERROR_CODES: dict[str, int] = {
     "broker.response_too_large": 502,
     "broker.upstream_timeout": 504,
     "broker.redirect_refused": 502,
+    # OpenAgenticFramework#55: a site waiting on the person's answer, and a site they denied.
+    "broker.host_access_pending": 409,
+    "broker.host_denied": 403,
     # Amended 2026-11-20 (OpenAgenticFramework#382): a mail route's value or send body outside
     # its grammar, and a message over the 10 MiB read or send cap.
     "broker.mail_request_invalid": 403,

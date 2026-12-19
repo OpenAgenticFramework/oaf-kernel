@@ -150,6 +150,7 @@ _MODEL = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 ERROR_CODES: dict[str, int] = {
     "agent.not_found": 404,
     "agent.version_not_found": 404,
+    "agent.host_grant_not_found": 404,  # OpenAgenticFramework#55: no grant for that host
     "agent.specialisation_not_found": 400,
     "agent.not_published": 409,
     "agent.published_read_only": 409,  # answered by no operation since OpenAgenticFramework#597

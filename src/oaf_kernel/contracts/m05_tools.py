@@ -252,6 +252,11 @@ ERROR_CODES: dict[str, int] = {
     "tool.address_literal": 400,
     "tool.host_not_allowed": 403,
     "tool.redirect_refused": 502,
+    # OpenAgenticFramework#55: the person denied the site, and a page that answered 404/410 or
+    # another 4xx.
+    "tool.host_denied": 403,
+    "tool.page_not_found": 502,
+    "tool.page_refused": 502,
     "git.push_failed": 502,
     "git.nothing_to_commit": 409,
     "git.repository_not_permitted": 403,

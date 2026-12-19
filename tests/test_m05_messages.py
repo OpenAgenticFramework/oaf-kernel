@@ -94,6 +94,24 @@ M05_CODES: tuple[tuple[str, int, str, str], ...] = (
         "The site redirected to an address this agent may not reach.",
         "El sitio redirigió a una dirección a la que este agente no puede llegar.",
     ),
+    (  # OpenAgenticFramework#55: web access
+        "tool.host_denied",
+        403,
+        "The person did not allow this agent to open that site.",
+        "La persona no permitió que este agente abriera ese sitio.",
+    ),
+    (
+        "tool.page_not_found",
+        502,
+        "The page was not found (HTTP {status}).",
+        "No se encontró la página (HTTP {status}).",
+    ),
+    (
+        "tool.page_refused",
+        502,
+        "The site refused the request (HTTP {status}).",
+        "El sitio rechazó la solicitud (HTTP {status}).",
+    ),
     (
         "git.push_failed",
         502,
@@ -459,7 +477,7 @@ VERIFIER = {
 
 
 def test_the_table_has_every_section_5_code_once():
-    assert len(_IDS) == len(set(_IDS)) == 68
+    assert len(_IDS) == len(set(_IDS)) == 71
     assert S10_7_M05 <= set(_IDS)
     assert VERIFIER <= set(_IDS)
     assert "github.review_failed" in _IDS  # S30-8

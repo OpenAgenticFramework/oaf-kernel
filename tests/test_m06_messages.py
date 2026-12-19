@@ -193,14 +193,20 @@ M06_CODES: tuple[tuple[str, int, str, str], ...] = (
         "This test check is not valid.",
         "Esta comprobación de la prueba no es válida.",
     ),
+    (  # OpenAgenticFramework#55: host grants
+        "agent.host_grant_not_found",
+        404,
+        "This agent has no saved permission for that site.",
+        "Este agente no tiene un permiso guardado para ese sitio.",
+    ),
 )
 
 _IDS = [code for code, _, _, _ in M06_CODES]
 
 
-def test_the_table_has_the_thirty_one_section_5_codes_once_each():
-    assert len(_IDS) == 31
-    assert len(set(_IDS)) == 31
+def test_the_table_has_the_thirty_two_section_5_codes_once_each():
+    assert len(_IDS) == 32
+    assert len(set(_IDS)) == 32
 
 
 @pytest.mark.parametrize(("code", "status", "en", "es"), M06_CODES, ids=_IDS)

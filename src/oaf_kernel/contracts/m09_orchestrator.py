@@ -405,6 +405,8 @@ ERROR_CODES: dict[str, int] = {
     "pending_action.deadline_invalid": 400,
     "pending_action.deadline_outcome_not_allowed": 403,
     "pending_action.changed_since_approval": 409,
+    # OpenAgenticFramework#55: host_scope set on anything but approving a host_access card.
+    "pending_action.host_scope_invalid": 422,
     "run_settings.retention_out_of_range": 400,
     "run_settings.cap_out_of_range": 400,
     # Slices 3 and 4 (S30-8): ``startRun``'s replay-safe key and the one-run-per-thread lock.
