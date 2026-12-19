@@ -1716,3 +1716,35 @@ def test_running_images_answer_is_services_and_host_presence() -> None:
         HostImage.model_validate({"digest": "busybox:1.36", "present": True})
     with pytest.raises(ValidationError):
         RunningImages.model_validate({"services": [], "images": [], "host": "x"})
+
+
+# ------------------------------------------------ BoxSpec.web_access (OpenAgenticFramework#55)
+
+
+def test_box_spec_web_access_defaults_to_none_and_is_left_out_of_the_dump() -> None:
+    assert _box_spec().web_access is None
+    assert "web_access" not in _box_spec().model_dump(mode="json")
+    dumped = _box_spec(web_access="ask").model_dump(mode="json")
+    assert dumped["web_access"] == "ask"
+    assert BoxSpec.model_validate({**dumped, "run_token": "planted-token"}).web_access == "ask"
+    with pytest.raises(ValidationError):
+        _box_spec(web_access="everything")
+
+
+@pytest.mark.parametrize("kind", ["agent", "engine_a", "workflow"])
+def test_box_spec_web_access_on_agent_engine_and_workflow_boxes(kind: str) -> None:
+    assert _box_spec(kind=kind, web_access="any_public").web_access == "any_public"
+
+
+@pytest.mark.parametrize("kind", ["system", "diagnostic"])
+def test_box_spec_web_access_refused_on_system_and_diagnostic_boxes(kind: str) -> None:
+    assert _box_spec(kind=kind).web_access is None
+    with pytest.raises(ValidationError):
+        _box_spec(kind=kind, web_access="ask")
+
+
+def test_free_wildcard_route_is_free_star_and_never_a_listed_host() -> None:
+    from oaf_kernel.contracts.m10_runner import FREE_WILDCARD_ROUTE
+
+    assert FREE_WILDCARD_ROUTE == "free.*"
+    assert free_route_host(FREE_WILDCARD_ROUTE, ["example.com"]) is None

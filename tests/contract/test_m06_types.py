@@ -13,6 +13,7 @@ Every id, digest and hash here is planted.
 """
 
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -559,6 +560,7 @@ def test_the_declaration_is_the_slice_reads_the_thread_operations_and_the_test_s
         "append_turns",
         "approval_view",
         "classify_change",  # OpenAgenticFramework#597
+        "add_host_grant",  # OpenAgenticFramework#55
     }
     # OpenAgenticFramework#597: M9's gate, under the assistant's own run only; a read.
     classify = ops["classify_change"]
@@ -830,3 +832,55 @@ def test_a_frozen_agent_records_its_release_generation_and_omits_it_while_none()
         old_frozen.model_validate(dumped)
     with pytest.raises(ValidationError):
         FrozenAgent.model_validate({**dumped, "release_generation": "sha256:short"})
+
+
+# ------------------------------------------------ host grants (OpenAgenticFramework#55)
+
+_JUNK_HOSTS = ("EXAMPLE.com", "example.com.", "10.0.0.1", "8.8.8.8", "a/b", "example.com:443", "")
+
+
+def test_add_host_grant_is_m9s_under_the_answering_session() -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrant, HostGrantCreate
+
+    op = {op.name: op for op in declared_operations(AgentsInternalV1)}["add_host_grant"]
+    assert (op.request_model, op.response_model) == (HostGrantCreate, HostGrant)
+    assert op.spec.callers == frozenset({"orchestrator"})
+    assert op.spec.kinds == frozenset({"session"})
+    assert op.spec.mutating is True
+    assert op.spec.returns_secret is False
+    assert op.spec.errors == ("agent.not_found", "auth.forbidden")
+
+
+def test_agent_definitions_lists_and_revokes_host_grants() -> None:
+    assert callable(AgentDefinitions.list_host_grants)
+    assert callable(AgentDefinitions.revoke_host_grant)
+    assert callable(AgentDefinitions.add_host_grant)
+
+
+@pytest.mark.parametrize("host", _JUNK_HOSTS)
+def test_host_grant_refuses_junk_hosts(host: str) -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrant, HostGrantCreate
+
+    with pytest.raises(ValidationError):
+        HostGrantCreate(agent_id="agt_1", host=host, from_run_id="run_1")
+    with pytest.raises(ValidationError):
+        HostGrant(
+            agent_id="agt_1",
+            host=host,
+            granted_by={"kind": "user", "id": "usr_1"},
+            granted_at=datetime(2026, 12, 19, tzinfo=UTC),
+            from_run_id="run_1",
+        )
+
+
+def test_host_grant_takes_a_plain_host() -> None:
+    from oaf_kernel.contracts.m06_agents import HostGrant
+
+    grant = HostGrant(
+        agent_id="agt_1",
+        host="news.ycombinator.com",
+        granted_by={"kind": "user", "id": "usr_1"},
+        granted_at=datetime(2026, 12, 19, tzinfo=UTC),
+        from_run_id="run_1",
+    )
+    assert grant.host == "news.ycombinator.com"

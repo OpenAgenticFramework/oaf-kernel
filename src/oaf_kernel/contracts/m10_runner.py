@@ -48,7 +48,7 @@ from pydantic_core.core_schema import ErrorType
 
 from oaf_kernel.context import CredentialKind, TenantContext
 from oaf_kernel.contracts.m07_engines import EngineRunSpec, run_branch
-from oaf_kernel.contracts.m09_orchestrator import BoxState, PackagePin
+from oaf_kernel.contracts.m09_orchestrator import BoxState, PackagePin, WebAccessMode
 from oaf_kernel.errors import load_messages
 from oaf_kernel.internal.contract import DEFAULT_MAX_BODY_BYTES, contract, operation
 from oaf_kernel.redaction import REDACTED
@@ -60,6 +60,8 @@ __all__ = [
     "InputBegun",
     "OAUTH_RETRY_BODY_MAX_BYTES",
     "FREE_ROUTE_PREFIX",
+    "FREE_WILDCARD_ROUTE",
+    "WEB_ACCESS_BOX_KINDS",
     "FREE_ROUTE_REDIRECT_STATUSES",
     "FREE_ROUTE_TIMEOUT_S",
     "credential_free_hosts_admitted",
@@ -605,6 +607,9 @@ def _host_name(target: str) -> bool:
 
 #: The route-name prefix of a credential-free route: ``free.<host>``.
 FREE_ROUTE_PREFIX = "free."
+#: OpenAgenticFramework#55: the route a box sends an unlisted host through under ``any_public``
+#: and ``ask``. Never a host: the broker decides per request, under the same address check.
+FREE_WILDCARD_ROUTE = "free.*"
 #: ``GET`` only; at most 25 MiB of body as received (any ``content-encoding`` left as it is).
 FREE_ROUTE_MAX_RESPONSE_BYTES = 25 * 1024 * 1024
 #: Section 3 *A 401 on a connection route* (amended 2026-11-20, oaf-runner#5): on an ``oauth``
@@ -793,6 +798,8 @@ ERROR_CODES: dict[str, int] = {
 }
 
 BoxKind = Literal["agent", "engine_a", "workflow", "diagnostic", "system"]
+#: The box kinds ``BoxSpec.web_access`` may be set on (OpenAgenticFramework#55).
+WEB_ACCESS_BOX_KINDS: frozenset[str] = frozenset({"agent", "engine_a", "workflow"})
 BoxStatus = Literal["creating", "running", "stopping", "gone"]  # the ``boxes`` table's status
 BoxBackend = Literal["docker", "kubernetes", "remote", "fake"]
 
@@ -1474,6 +1481,19 @@ class BoxSpec(BaseModel):
     #: (``box.start_failed``) an ``input_seq`` with no ``engine_spec``. Written only when set, so
     #: a reader pinned to an older kernel still reads every spec of a run with no current input.
     input_seq: int | None = Field(default=None, ge=1, strict=True, exclude_if=lambda v: v is None)
+    #: Amended 2026-12-19 (OpenAgenticFramework#55): the run's web access mode, read by M9 at
+    #: ``start_run``. Only on ``agent``, ``engine_a`` and ``workflow`` boxes. ``None`` means
+    #: ``listed_only``, today's behaviour; written only when set, for readers on older kernels.
+    web_access: WebAccessMode | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @field_validator("web_access")
+    @classmethod
+    def _web_access_only_on_boxes_that_browse(
+        cls, web_access: WebAccessMode | None, info: ValidationInfo
+    ) -> WebAccessMode | None:
+        if web_access is not None and info.data.get("kind") not in WEB_ACCESS_BOX_KINDS:
+            raise ValueError("web_access is set only on agent, engine_a and workflow boxes")
+        return web_access
 
     # A field validator, for the reason ``ResolvedBoxSpec`` gives: its input is this field alone,
     # never the whole spec with ``run_token`` in it.

@@ -49,9 +49,10 @@ import ipaddress
 import re
 from collections.abc import AsyncIterator
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, Self
 
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     AwareDatetime,
     BaseModel,
@@ -60,7 +61,7 @@ from pydantic import (
     model_validator,
 )
 
-from oaf_kernel.context import TenantContext
+from oaf_kernel.context import Actor, TenantContext
 from oaf_kernel.contracts.m01_identity import ActionSpec, OperationReads, TargetRef
 from oaf_kernel.definitions import DefinitionVersionRef, ToolPin
 from oaf_kernel.errors import ApiError
@@ -139,6 +140,8 @@ __all__ = [
     "TurnRole",
     "check_allowed_host",
     "check_host_name",
+    "HostGrant",
+    "HostGrantCreate",
     "check_thread_key",
     "default_limits",
     "pinned_models",
@@ -778,6 +781,33 @@ def check_allowed_host(host: str, platform_names: frozenset[str] = frozenset()) 
     return name
 
 
+# ------------------------------------------------ host grants (OpenAgenticFramework#55)
+
+
+class HostGrantCreate(BaseModel):
+    """``add_host_grant``: the person answered **Always for this agent** on ``from_run_id``'s card
+    for ``host``. The grant is not part of the version; M9 reads the grants at run start."""
+
+    model_config = _MODEL
+
+    agent_id: str = Field(min_length=1)
+    host: Annotated[str, AfterValidator(check_host_name)]
+    from_run_id: str = Field(min_length=1)
+
+
+class HostGrant(BaseModel):
+    """One per (agent, host): the site the agent may reach beyond ``allowed_hosts``, who allowed
+    it, when, and from which run."""
+
+    model_config = _MODEL
+
+    agent_id: str = Field(min_length=1)
+    host: Annotated[str, AfterValidator(check_host_name)]
+    granted_by: Actor
+    granted_at: AwareDatetime
+    from_run_id: str = Field(min_length=1)
+
+
 # ---------------------------------------------------------------- section 2: the protocols
 
 
@@ -930,6 +960,22 @@ class AgentDefinitions(Protocol):
     ) -> list[CompatibilityProblem]:
         """M17's pre-upgrade check (6.15): every published version against the new release's
         tools, engines and node kinds; installation maintenance, no tenant credential (R6)."""
+        ...
+
+    async def list_host_grants(self, ctx: TenantContext, agent_id: str) -> list[HostGrant]:
+        """Amended 2026-12-19, OpenAgenticFramework#55: the agent's host grants, for whoever may
+        read the agent."""
+        ...
+
+    async def revoke_host_grant(self, ctx: TenantContext, agent_id: str, host: str) -> None:
+        """Remove one grant; it stops at the next run. Needs edit rights on the agent;
+        ``agent.host_grant_not_found`` when there is none. Audited."""
+        ...
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
+        """Store a grant for the answering person's session (edit rights on the agent), from M9's
+        ``host_access`` card. Idempotent on (agent, host): a second call returns the first grant.
+        Audited."""
         ...
 
 
@@ -1436,6 +1482,22 @@ class AgentsInternalV1(Protocol):
     async def classify_change(self, request: ClassifyChangeRequest) -> ClassifyChangeResponse:
         """The proposed write's changed elements against the current draft, each classified by
         M09's ``CHANGE_RISK``, and whether the agent has ever been published (section 2)."""
+        ...
+
+    # OpenAgenticFramework#55: M9 stores a grant when a person answers **Always for this agent**
+    # on a ``host_access`` card, under that person's session, so M06's edit-rights check decides.
+    # Idempotent by its own effect (one grant per agent and host), so never replayed.
+    @operation(
+        callers=frozenset({"orchestrator"}),
+        kinds=frozenset({"session"}),
+        mutating=True,
+        deduplicated=False,
+        errors=("agent.not_found", "auth.forbidden"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def add_host_grant(self, request: HostGrantCreate) -> HostGrant:
+        """Store the grant, or return the one already there for the agent and host."""
         ...
 
     @operation(
