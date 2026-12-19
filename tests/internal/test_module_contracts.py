@@ -1431,10 +1431,18 @@ def test_only_the_two_teardown_calls_and_the_snapshot_skip_deduplication() -> No
         "RunnerInternalV1.stop_box",
         "RunnerInternalV1.snapshot_workspace",
         "RunnerInternalV1.begin_input",
+        # M09's ask_host (OpenAgenticFramework#55): every poll for one host has the same logical
+        # key, so a stored ``pending`` replayed to a later poll would hide the person's answer;
+        # one card per run and host makes the repeat harmless.
+        "OrchestratorInternalV1.ask_host",
     }
     for name in skipped:
         protocol_name, op_name = name.split(".")
-        protocol = {"IdentityInternalV1": IdentityInternalV1, "RunnerInternalV1": RunnerInternalV1}
+        protocol = {
+            "IdentityInternalV1": IdentityInternalV1,
+            "RunnerInternalV1": RunnerInternalV1,
+            "OrchestratorInternalV1": OrchestratorInternalV1,
+        }
         assert _ops(protocol[protocol_name])[op_name].spec.mutating  # the key is still required
 
 

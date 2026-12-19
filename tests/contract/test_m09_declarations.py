@@ -565,8 +565,10 @@ def test_every_operation_states_every_field_at_its_declaration() -> None:
                             stated[member.name] = {kw.arg for kw in dec.keywords if kw.arg}
     assert set(stated) == set(TABLE)
     keywords = {"callers", "kinds", "mutating", "errors", "max_body_bytes", "returns_secret"}
+    # ``ask_host`` also states that it is never deduplicated (OpenAgenticFramework#55).
+    also = {"ask_host": {"deduplicated"}}
     for name, found in stated.items():
-        assert found == keywords, name
+        assert found == keywords | also.get(name, set()), name
 
 
 def _camel(name: str) -> str:
@@ -694,3 +696,10 @@ def test_the_declaration_mounts_on_a_listener() -> None:
             context_resolver=_never_resolves,
             idempotency_schema="m09_test",
         )
+
+
+def test_ask_host_is_never_deduplicated() -> None:
+    """Every poll for one host carries the same logical key; a stored ``pending`` replayed for a
+    later poll would hide the person's answer for ever (OpenAgenticFramework#55, review round 1).
+    One card per run and host already makes the call safe to repeat."""
+    assert _ops()["ask_host"].spec.deduplicated is False

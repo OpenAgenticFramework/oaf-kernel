@@ -181,7 +181,12 @@ from oaf_kernel.contracts.m01_identity import (
     serving_operation,
 )
 from oaf_kernel.contracts.m05_tools import RouteSpec
-from oaf_kernel.contracts.m06_agents import AgentVersionRef, HostGrant, HostGrantCreate
+from oaf_kernel.contracts.m06_agents import (
+    AgentVersionRef,
+    HostGrant,
+    HostGrantCreate,
+    check_host_name,
+)
 from oaf_kernel.contracts.m08_workflows import WorkflowVersionRef
 from oaf_kernel.contracts.m09_orchestrator import (
     ANSWER_ACTION,
@@ -1467,7 +1472,12 @@ class FakeOrchestrator:
             input={} if summary_only else dict(payload),
             run_time_s=int(limits.get("run_time_s") or DEFAULT_RUN_TIME_S),
             max_attempts=int(payload.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
-            web_access=self._web_access.get(ctx.tenant_id, "listed_only"),
+            # Only agent and workflow runs browse (M10: agent, engine_a and workflow boxes).
+            web_access=(
+                self._web_access.get(ctx.tenant_id, "listed_only")
+                if _KIND_OF[definition.kind] in ("agent", "workflow")
+                else "listed_only"
+            ),
         )
         row.root_run_id = row.id if parent is None else parent.root_run_id
         self._rows[row.id] = row
@@ -2553,9 +2563,19 @@ class FakeOrchestrator:
             # The creator rule: only a person-created action can be self-answered (R12).
             raise _error("pending_action.self_answer")
         if answer.host_scope is not None and (
-            action.kind != "host_access" or answer.decision != "approve"
+            action.kind != "host_access"
+            or answer.decision != "approve"
+            or (answer.host_scope == "always" and not self._grants_to_an_agent(action))
         ):
+            # ``always`` stores a grant on an agent, so a workflow run's card offers once only.
             raise _error("pending_action.host_scope_invalid")
+        if answer.host_scope == "always" and ctx.credential != "session":
+            # M06 takes the grant under the answering person's session; refused here, before an
+            # approval link below is asked about and spent.
+            raise _error("auth.forbidden")
+        if action.kind == "host_access" and self._overdue(action):
+            self.expire(action.id)  # the deadline job, before any answer it would have beaten
+            raise _error("pending_action.expired")
         if ctx.credential == "approval_link":
             # R16: which pending action a link may answer, whether its recipient still may, and
             # whether it is unspent is M1's to decide -- M9 holds no link binding. The decision
@@ -2945,10 +2965,22 @@ class FakeOrchestrator:
             for m in self.identity.memberships.values()
         )
 
+    def _grants_to_an_agent(self, action: _Action) -> bool:
+        row = self._rows.get(action.run_id or "")
+        return row is not None and row.definition.kind == "agent"
+
+    def _overdue(self, action: _Action) -> bool:
+        return (
+            action.status == "open"
+            and action.deadline is not None
+            and self.clock.now() >= action.deadline
+        )
+
     async def ask_host(
         self, ctx: TenantContext, run_id: str, fencing: int, host: str
     ) -> AskHostResponse:
         self._raise_if_told("ask_host")
+        _checked_host(host)
         row = self._host_report_row(ctx, run_id, fencing)
         if row.web_access != "ask":
             return AskHostResponse(answer="denied", action_id=None)
@@ -2968,7 +3000,7 @@ class FakeOrchestrator:
                 created_by_kind="run",
                 created_by_subject=None,
                 created_by_run=row.id,
-                subject=f"Agent {row.definition.id} wants to open {host}",
+                subject=f"{_SUBJECT_KIND[row.kind]} {row.definition.id} wants to open {host}",
                 description=HOST_ACCESS_DESCRIPTION,
                 deadline=host_access_deadline(now, run_deadline),
                 deadline_outcome="reject",
@@ -2976,14 +3008,12 @@ class FakeOrchestrator:
                 wait=False,
             )
             row.host_cards[host] = action.id
-            return AskHostResponse(answer="pending", action_id=action.id)
+            action_id = action.id
         action = self._actions[action_id]
-        if (
-            action.status == "open"
-            and action.deadline is not None
-            and self.clock.now() >= action.deadline
-        ):
-            self.expire(action_id)  # the deadline job, run when the box next asks
+        if self._overdue(action):
+            # The deadline job, applied when the box asks: at once for a card born at its
+            # deadline (a run with under a minute left), so nobody can approve it.
+            self.expire(action_id)
         answers: dict[PendingActionStatus, Literal["pending", "allowed", "denied"]] = {
             "open": "pending",
             "approved": "allowed",
@@ -2994,6 +3024,7 @@ class FakeOrchestrator:
         self, ctx: TenantContext, run_id: str, fencing: int, host: str
     ) -> None:
         self._raise_if_told("report_host_refused")
+        _checked_host(host)
         row = self._host_report_row(ctx, run_id, fencing)
         _record_host(row.refused_hosts, host)
 
@@ -3155,3 +3186,20 @@ def _record_host(hosts: list[str], host: str) -> None:
     """Record ``host`` once, first seen first, at most ``MAX_RECORDED_HOSTS``."""
     if host not in hosts and len(hosts) < MAX_RECORDED_HOSTS:
         hosts.append(host)
+
+
+_SUBJECT_KIND: Mapping[RunKind, str] = {
+    "agent": "Agent",
+    "workflow": "Workflow",
+    "diagnostic": "Run",
+    "system": "Run",
+}
+
+
+def _checked_host(host: str) -> None:
+    """The request model's host rule, which a call in process skips: a plain lowercase DNS name,
+    never normalised, else ``request.validation`` and no card (M09 point 7)."""
+    try:
+        check_host_name(host)
+    except ValueError:
+        raise _error("request.validation", field="host") from None

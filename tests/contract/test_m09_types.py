@@ -1044,3 +1044,13 @@ _NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 def test_host_access_deadline(run_deadline: datetime | None, expected: datetime) -> None:
     assert (m09.HOST_ACCESS_DEADLINE_S, m09.HOST_ACCESS_DEADLINE_MARGIN_S) == (600, 60)
     assert m09.host_access_deadline(_NOW, run_deadline) == expected
+
+
+def test_new_fields_are_left_out_of_a_dump_when_unset() -> None:
+    # A reader on kernel 0.8.x forbids unknown fields, so an unset one is never written.
+    run = m09.Run.model_validate(_run_fields())
+    dumped = run.model_dump(mode="json")
+    assert "refused_hosts" not in dumped and "denied_hosts" not in dumped
+    full = m09.Run.model_validate({**_run_fields(), "denied_hosts": ("x.com",)})
+    assert full.model_dump(mode="json")["denied_hosts"] == ["x.com"]
+    assert "host_scope" not in PendingActionAnswer(decision="approve").model_dump(mode="json")

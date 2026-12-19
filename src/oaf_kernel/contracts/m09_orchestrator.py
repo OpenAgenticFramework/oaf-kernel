@@ -994,8 +994,13 @@ class Run(BaseModel):
     thread_id: str | None = Field(default=None, min_length=1)
     #: OpenAgenticFramework#55, additive: hosts the broker refused, and hosts whose card was denied
     #: or ran out, first seen first, each once, at most ``MAX_RECORDED_HOSTS``.
-    refused_hosts: tuple[str, ...] = Field(default=(), max_length=MAX_RECORDED_HOSTS)
-    denied_hosts: tuple[str, ...] = Field(default=(), max_length=MAX_RECORDED_HOSTS)
+    #: Left out of a dump when empty, so a reader on an older kernel still reads the run.
+    refused_hosts: tuple[str, ...] = Field(
+        default=(), max_length=MAX_RECORDED_HOSTS, exclude_if=lambda v: not v
+    )
+    denied_hosts: tuple[str, ...] = Field(
+        default=(), max_length=MAX_RECORDED_HOSTS, exclude_if=lambda v: not v
+    )
 
 
 class RunFilter(BaseModel):
@@ -1791,7 +1796,7 @@ class PendingActionAnswer(BaseModel):
     form_values: dict[str, Any] | None = None
     #: OpenAgenticFramework#55: only when approving a ``host_access`` card (none means ``once``);
     #: anywhere else ``pending_action.host_scope_invalid``, which only M9 can tell.
-    host_scope: HostScope | None = None
+    host_scope: HostScope | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 # Section 3's row the answer routes check. ``approvePendingAction`` and ``rejectPendingAction`` both
@@ -2145,9 +2150,9 @@ class BoxReports(Protocol):
         self, ctx: TenantContext, run_id: str, fencing: int, host: str
     ) -> AskHostResponse:
         """May the run reach ``host`` (amended 2026-12-19, OpenAgenticFramework#55). Under ``ask``,
-        opens the run's one ``host_access`` card for the host, or answers from it; a granted or
-        typed host is ``allowed``; under any other mode ``denied`` with no card. Idempotent per
-        (run, host); a stale fencing is refused."""
+        opens the run's one ``host_access`` card for the host, or answers from it; under any
+        other mode ``denied`` with no card. A card born at or past its deadline is denied at once.
+        Idempotent per (run, host); a stale fencing is refused."""
         # Kinds: run. Callers: oaf-runner (the broker).
         ...
 
@@ -3153,6 +3158,10 @@ class OrchestratorInternalV1(Protocol):
         callers=frozenset({"runner"}),
         kinds=frozenset({"run"}),
         mutating=True,  # may open the run's card for the host
+        # Never deduplicated: every poll for one host has the same logical key, and a stored
+        # ``pending`` replayed to a later poll would hide the person's answer. One card per run
+        # and host makes the call safe to repeat.
+        deduplicated=False,
         errors=("run.not_found", "run.ended", "run_operation.stale_fencing", "auth.forbidden"),
         max_body_bytes=DEFAULT_MAX_BODY_BYTES,
         returns_secret=False,
