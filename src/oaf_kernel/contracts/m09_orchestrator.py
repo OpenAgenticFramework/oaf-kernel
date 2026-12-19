@@ -195,6 +195,10 @@ __all__ = [
     "AskHostRequest",
     "AskHostResponse",
     "ReportHostRefusedRequest",
+    "GetWebAccessRequest",
+    "GetWebAccessResponse",
+    "UpdateWebAccessRequest",
+    "UpdateWebAccessResponse",
     "PendingActionStatus",
     "PendingActions",
     "QueueHealth",
@@ -931,6 +935,33 @@ class WebAccessSettings(BaseModel):
     model_config = _MODEL
 
     mode: WebAccessMode = "listed_only"
+
+
+class AskHostRequest(BaseModel):
+    """``ask_host`` (OpenAgenticFramework#55): may the run reach ``host``."""
+
+    model_config = _MODEL
+
+    run_id: str
+    fencing: int = Field(ge=1)
+    host: HostName
+
+
+class AskHostResponse(BaseModel):
+    model_config = _MODEL
+
+    answer: HostAccessAnswer
+    action_id: str | None  # the run's card for the host; None when no card was made
+
+
+class ReportHostRefusedRequest(BaseModel):
+    """``report_host_refused`` (OpenAgenticFramework#55): the broker refused ``host``."""
+
+    model_config = _MODEL
+
+    run_id: str
+    fencing: int = Field(ge=1)
+    host: HostName
 
 
 class Run(BaseModel):
@@ -2110,6 +2141,24 @@ class BoxReports(Protocol):
         # oaf-runner.
         ...
 
+    async def ask_host(
+        self, ctx: TenantContext, run_id: str, fencing: int, host: str
+    ) -> AskHostResponse:
+        """May the run reach ``host`` (amended 2026-12-19, OpenAgenticFramework#55). Under ``ask``,
+        opens the run's one ``host_access`` card for the host, or answers from it; a granted or
+        typed host is ``allowed``; under any other mode ``denied`` with no card. Idempotent per
+        (run, host); a stale fencing is refused."""
+        # Kinds: run. Callers: oaf-runner (the broker).
+        ...
+
+    async def report_host_refused(
+        self, ctx: TenantContext, run_id: str, fencing: int, host: str
+    ) -> None:
+        """The broker refused ``host`` for the run (amended 2026-12-19, OpenAgenticFramework#55):
+        recorded once in ``Run.refused_hosts``, at most ``MAX_RECORDED_HOSTS``."""
+        # Kinds: run. Callers: oaf-runner (the broker).
+        ...
+
 
 class OperationLedger(Protocol):
     async def begin_operation(self, ctx: TenantContext, intent: OperationIntent) -> LedgerDecision:
@@ -2297,6 +2346,17 @@ class RunSettingsApi(Protocol):
         as an object, allow-listed (ruling R9)."""
         # Kinds: session (operator, checked by M01.require_operator); installation scope.
         # Callers: oaf-orchestrator (behind ``setWorkspaceRunCap``).
+        ...
+
+    async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
+        """The workspace's web access mode (amended 2026-12-19, OpenAgenticFramework#55);
+        ``listed_only`` when it has none."""
+        ...
+
+    async def update_web_access(
+        self, ctx: TenantContext, settings: WebAccessSettings
+    ) -> WebAccessSettings:
+        """Change the workspace's web access mode; read by runs started after it."""
         ...
 
 
@@ -2558,33 +2618,6 @@ class ReportBoxStateRequest(BaseModel):
     reason: str | None = None
 
 
-class AskHostRequest(BaseModel):
-    """``ask_host`` (OpenAgenticFramework#55): may the run reach ``host``."""
-
-    model_config = _MODEL
-
-    run_id: str
-    fencing: int = Field(ge=1)
-    host: HostName
-
-
-class AskHostResponse(BaseModel):
-    model_config = _MODEL
-
-    answer: HostAccessAnswer
-    action_id: str | None  # the run's card for the host; None when no card was made
-
-
-class ReportHostRefusedRequest(BaseModel):
-    """``report_host_refused`` (OpenAgenticFramework#55): the broker refused ``host``."""
-
-    model_config = _MODEL
-
-    run_id: str
-    fencing: int = Field(ge=1)
-    host: HostName
-
-
 class ClaimIsCurrentRequest(BaseModel):
     model_config = _MODEL
 
@@ -2814,6 +2847,26 @@ class AwaitTriggerResponseResponse(BaseModel):
 
 
 # Settings
+
+
+class GetWebAccessRequest(BaseModel):
+    """No fields: the tenant is the credential's."""
+
+    model_config = _MODEL
+
+
+class GetWebAccessResponse(WebAccessSettings):
+    pass
+
+
+class UpdateWebAccessRequest(BaseModel):
+    model_config = _MODEL
+
+    settings: WebAccessSettings
+
+
+class UpdateWebAccessResponse(WebAccessSettings):
+    pass
 
 
 class GetRunSettingsRequest(BaseModel):
@@ -3096,6 +3149,26 @@ class OrchestratorInternalV1(Protocol):
     async def claim_is_current(self, request: ClaimIsCurrentRequest) -> ClaimCurrent: ...
 
     @operation(
+        callers=frozenset({"runner"}),
+        kinds=frozenset({"run"}),
+        mutating=True,  # may open the run's card for the host
+        errors=("run.not_found", "run.ended", "run_operation.stale_fencing", "auth.forbidden"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def ask_host(self, request: AskHostRequest) -> AskHostResponse: ...
+
+    @operation(
+        callers=frozenset({"runner"}),
+        kinds=frozenset({"run"}),
+        mutating=True,
+        errors=("run.not_found", "run.ended", "run_operation.stale_fencing", "auth.forbidden"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def report_host_refused(self, request: ReportHostRefusedRequest) -> Done: ...
+
+    @operation(
         callers=frozenset({"api"}),
         kinds=None,  # installation-wide, generation digests only: no tenant credential or data
         mutating=False,
@@ -3340,6 +3413,28 @@ class OrchestratorInternalV1(Protocol):
         returns_secret=False,
     )
     async def set_tenant_run_cap(self, request: SetTenantRunCapRequest) -> Done: ...
+
+    @operation(
+        callers=frozenset({"api"}),
+        kinds=frozenset({"session", "api_key"}),
+        mutating=False,
+        errors=("auth.forbidden",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def get_web_access(self, request: GetWebAccessRequest) -> GetWebAccessResponse: ...
+
+    @operation(
+        callers=frozenset({"api"}),
+        kinds=frozenset({"session", "api_key"}),
+        mutating=True,
+        errors=("auth.forbidden",),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def update_web_access(
+        self, request: UpdateWebAccessRequest
+    ) -> UpdateWebAccessResponse: ...
 
     # ------------------------------------------------------------ step work (phase 4)
 
