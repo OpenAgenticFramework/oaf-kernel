@@ -667,7 +667,7 @@ def test_no_declared_operation_takes_a_tenant_id() -> None:
 
 
 def test_every_section_5_code_is_catalogued_with_its_status() -> None:
-    assert len(ERROR_CODES) == 31
+    assert len(ERROR_CODES) == 32
     for code, status in ERROR_CODES.items():
         assert_known_code(code)
         assert code.startswith(("agent.", "thread.", "knowledge.", "note.", "agent_test."))
