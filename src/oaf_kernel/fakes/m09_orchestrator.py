@@ -1474,7 +1474,7 @@ class FakeOrchestrator:
             max_attempts=int(payload.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
             # Only agent and workflow runs browse (M10: agent, engine_a and workflow boxes).
             web_access=(
-                self._web_access.get(ctx.tenant_id, "listed_only")
+                self._web_access.get(ctx.tenant_id, "ask")
                 if _KIND_OF[definition.kind] in ("agent", "workflow")
                 else "listed_only"
             ),
@@ -2942,7 +2942,7 @@ class FakeOrchestrator:
     async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
         self._raise_if_told("get_web_access")
         self._require(ctx, frozenset({"session", "api_key"}))
-        return WebAccessSettings(mode=self._web_access.get(ctx.tenant_id, "listed_only"))
+        return WebAccessSettings(mode=self._web_access.get(ctx.tenant_id, "ask"))
 
     async def update_web_access(
         self, ctx: TenantContext, settings: WebAccessSettings
