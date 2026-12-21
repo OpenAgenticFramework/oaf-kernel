@@ -951,8 +951,11 @@ class StartRunRequest(BaseModel):
 
 # ------------------------------------------------------- web access (OpenAgenticFramework#55)
 
-#: The workspace's web access mode. ``listed_only`` is today's behaviour and what a workspace with
-#: no value reads; a new workspace is created with ``ask`` by the store, never by a default here.
+#: The workspace's web access mode. A workspace with no saved value reads ``ask`` (amended
+#: 2026-12-21, OpenAgenticFramework#176): M9 never hears of a workspace being created, so the
+#: implementation writes ``listed_only`` for every workspace that existed before the change and
+#: a missing value is a new one. ``WebAccessSettings``' own default stays ``listed_only``, so a
+#: body that names no mode never widens access.
 WebAccessMode = Literal["any_public", "ask", "listed_only", "none"]
 #: ``ask_host``'s answer.
 HostAccessAnswer = Literal["pending", "allowed", "denied"]
@@ -2420,7 +2423,7 @@ class RunSettingsApi(Protocol):
 
     async def get_web_access(self, ctx: TenantContext) -> WebAccessSettings:
         """The workspace's web access mode (amended 2026-12-19, OpenAgenticFramework#55);
-        ``listed_only`` when it has none."""
+        ``ask`` when it has none (amended 2026-12-21, OpenAgenticFramework#176)."""
         ...
 
     async def update_web_access(

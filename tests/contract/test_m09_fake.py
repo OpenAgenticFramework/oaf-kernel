@@ -2209,17 +2209,36 @@ async def test_report_host_refused_records_once_and_caps_at_64() -> None:
     assert (await harness.fake.get_run(person, run_id)).refused_hosts == tuple(hosts[:64])
 
 
-async def test_web_access_setting_defaults_to_listed_only_and_round_trips() -> None:
+async def test_web_access_setting_defaults_to_ask_and_round_trips() -> None:
     from oaf_kernel.contracts.m09_orchestrator import WebAccessSettings
 
     harness = FakeM09Harness()
     admin = await harness.context("A", "session", "admin")
-    assert (await harness.fake.get_web_access(admin)).mode == "listed_only"
-    saved = await harness.fake.update_web_access(admin, WebAccessSettings(mode="ask"))
-    assert saved.mode == "ask"
     assert (await harness.fake.get_web_access(admin)).mode == "ask"
+    saved = await harness.fake.update_web_access(admin, WebAccessSettings(mode="listed_only"))
+    assert saved.mode == "listed_only"
+    assert (await harness.fake.get_web_access(admin)).mode == "listed_only"
     other = await harness.context("B", "session", "admin")
-    assert (await harness.fake.get_web_access(other)).mode == "listed_only"
+    assert (await harness.fake.get_web_access(other)).mode == "ask"
+
+
+async def test_a_run_in_a_workspace_with_no_saved_mode_asks() -> None:
+    harness = FakeM09Harness()
+    admin = await harness.context("A", "session", "admin")
+    await harness.publish_agent(_WEB_AGENT, 1)
+    started = await harness.fake.start_run(
+        admin,
+        StartRunRequest(
+            definition=DefinitionRef(kind="agent", id=_WEB_AGENT, version=1),
+            input={},
+            idempotency_key=new_id("idm"),
+        ),
+    )
+    claim = await harness.claim(started.id)
+    await harness.fake.report_box_state(claim.ctx, started.id, claim.fencing, "started", None)
+    answer = await harness.fake.ask_host(claim.ctx, started.id, claim.fencing, "mistral.ai")
+    assert answer.answer == "pending"
+    assert answer.action_id is not None
 
 
 @pytest.mark.parametrize(("kind", "role"), [("session", "builder"), ("api_key", "admin")])
@@ -2232,7 +2251,7 @@ async def test_only_an_admin_session_changes_the_web_access_setting(kind: str, r
         await harness.fake.update_web_access(ctx, WebAccessSettings(mode="any_public"))
     assert refused.value.code == "auth.forbidden"
     admin = await harness.context("A", "session", "admin")
-    assert (await harness.fake.get_web_access(admin)).mode == "listed_only"
+    assert (await harness.fake.get_web_access(admin)).mode == "ask"
 
 
 # --- review round 1 (OpenAgenticFramework#55) -------------------------------------------------
