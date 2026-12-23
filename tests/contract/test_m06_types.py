@@ -884,3 +884,38 @@ def test_host_grant_takes_a_plain_host() -> None:
         from_run_id="run_1",
     )
     assert grant.host == "news.ycombinator.com"
+
+
+def test_an_outcome_names_the_pages_each_source_could_not_read() -> None:
+    """oaf-box#32: additive, so an outcome that names none is the old outcome."""
+    plain = m06_agents.IngestionOutcome(ok=True, token_count=5)
+    assert plain.pages_without_text == ()
+    named = m06_agents.IngestionOutcome.model_validate(
+        {
+            "ok": True,
+            "token_count": 5,
+            "pages_without_text": [{"source_id": "ksrc_1", "pages": [2, 5]}],
+        }
+    )
+    assert named.pages_without_text[0].pages == (2, 5)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [[], [0], [2, 1], [3, 3], [-1, 2]],
+)
+def test_pages_are_page_numbers_each_once_in_order(pages: list[int]) -> None:
+    with pytest.raises(ValidationError):
+        m06_agents.SourcePagesWithoutText(source_id="ksrc_1", pages=tuple(pages))
+
+
+def test_a_failed_outcome_or_a_repeated_source_names_no_pages() -> None:
+    entry = {"source_id": "ksrc_1", "pages": [1]}
+    with pytest.raises(ValidationError):
+        m06_agents.IngestionOutcome.model_validate(
+            {"ok": False, "reason_code": "no_text", "pages_without_text": [entry]}
+        )
+    with pytest.raises(ValidationError):
+        m06_agents.IngestionOutcome.model_validate(
+            {"ok": True, "pages_without_text": [entry, entry]}
+        )
