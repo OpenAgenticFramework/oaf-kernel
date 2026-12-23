@@ -934,7 +934,7 @@ M18_EXPECTED: Expected = {
     "grant_run_files": (
         frozenset({"orchestrator"}),
         frozenset({"session", "api_key"}),
-        True,
+        False,
         ("file.not_found", "file.not_uploaded"),
         False,
         1024 * 1024,

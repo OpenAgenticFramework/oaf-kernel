@@ -888,7 +888,9 @@ class FilesInternalV1(Protocol):
     @operation(
         callers=frozenset({"orchestrator"}),
         kinds=frozenset({"session", "api_key"}),
-        mutating=True,
+        # Writes, but a repeat changes nothing (a grant is a set), so it needs no deduplication,
+        # as ``create_run_file`` does not.
+        mutating=False,
         errors=("file.not_found", "file.not_uploaded"),
         max_body_bytes=DEFAULT_MAX_BODY_BYTES,
         returns_secret=False,
