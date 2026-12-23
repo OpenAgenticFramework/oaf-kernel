@@ -323,6 +323,16 @@ _WRITE_FILE_TEXT = (
     "all_items) and write once."
 )
 
+#: Both agent kinds (oaf-orchestrator#9). Off by default: a published workflow keeps its output.
+#: Not ``input``: an agent step reads an item's ``input`` object as its own structured input.
+_KEEP_SOURCE: dict[str, Any] = {
+    "type": "boolean",
+    "default": False,
+    "description": "Adds source to each answer: the item this step was given, before the mapping "
+    "into it. A later step then reads the answer and its item together (item.data.topic with "
+    "item.source.link), so the agent need not repeat its input.",
+}
+
 _BOTH: tuple[Mode, ...] = ("per_item", "all_items")
 
 
@@ -388,7 +398,7 @@ NODE_KINDS_V1: tuple[NodeKind, ...] = (
         "per_item",
         _M,
         _M,
-        _object({"agent_id": _ID, "thread_key": _HOLED}, ["agent_id"]),
+        _object({"agent_id": _ID, "thread_key": _HOLED, "keep_source": _KEEP_SOURCE}, ["agent_id"]),
         either=True,
         expressions=(("thread_key", "holed"),),
     ),
@@ -398,7 +408,7 @@ NODE_KINDS_V1: tuple[NodeKind, ...] = (
         "per_item",
         _M,
         _M,
-        _object({"quick_agent": _QUICK_AGENT}, ["quick_agent"]),
+        _object({"quick_agent": _QUICK_AGENT, "keep_source": _KEEP_SOURCE}, ["quick_agent"]),
         either=True,
     ),
     _kind(
@@ -683,13 +693,22 @@ _RSS_ITEM = _closed(
     summary=_STR_OR_NULL,
     published=_STR_OR_NULL,
 )
-#: An agent node's output item, exactly ``{answer, data, files, run}`` (oaf-orchestrator
+#: An agent node's output item, exactly ``{answer, data, files, run}`` by default (oaf-orchestrator
 #: ``interpreter/agents.py`` ``agent_item``).
 _AGENT_ITEM = _closed(
     answer=_STR_OR_NULL,
     data=_OPEN,
     files={"type": "array", "items": _OPEN},
     run=_STR,
+)
+
+#: The same item when the node's ``keep_source`` is on (oaf-orchestrator#9): ``source`` is the item
+#: the incoming edge delivered, whatever it holds.
+_AGENT_KEEPS_SOURCE = (
+    OutputShapeVariant(
+        when={"keep_source": "true"},
+        shape=_closed(**_AGENT_ITEM["properties"], source=_OPEN),
+    ),
 )
 
 #: Section 2 of the amendment: slug -> (shape when no variant matches, variants).
@@ -715,8 +734,8 @@ _OUTPUT_SHAPES: dict[str, tuple[dict[str, Any] | None, tuple[OutputShapeVariant,
         ),
         (),
     ),
-    "agent.published": (_AGENT_ITEM, ()),
-    "agent.quick": (_AGENT_ITEM, ()),
+    "agent.published": (_AGENT_ITEM, _AGENT_KEEPS_SOURCE),
+    "agent.quick": (_AGENT_ITEM, _AGENT_KEEPS_SOURCE),
     "logic.subworkflow": (
         None,
         (OutputShapeVariant(when={"awaited": "false"}, shape=_closed(run=_STR)),),
