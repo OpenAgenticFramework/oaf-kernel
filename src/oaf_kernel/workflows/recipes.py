@@ -437,8 +437,8 @@ RECIPES_V1: tuple[Recipe, ...] = (
             "as item.answer, and an agent with an output schema's fields as item.data.<field>.",
             "When a later step also needs the item each answer is about (its link, title or id), "
             "set keep_source to true on the agent step: each answer then also has source, the "
-            "item before the mapping, read as item.source.<field>. Never make the agent repeat "
-            "its input for this.",
+            "item before the mapping, read as item.source.<field> (straight after a feed watcher, "
+            "item.source.item.link). Never make the agent repeat its input for this.",
         ),
         limits=(
             "A mapping that names any other field, or no mapping, gives the agent no message: "
