@@ -112,10 +112,13 @@ def test_the_orchestrator_is_not_admitted_to_any_other_operation() -> None:
     """Widening is exactly three rows: the email-intake ``store_file`` stays ``triggers``/``job``
     (ruling R6), and the package-object read stays the runner's."""
     for op in declared_operations(FilesInternalV1):
-        if op.name in ORCHESTRATOR_OPERATIONS:
+        if op.name in ORCHESTRATOR_OPERATIONS or op.name == "grant_run_files":
             continue
         assert "orchestrator" not in op.spec.callers, op.name
     by_name = {op.name: op for op in declared_operations(FilesInternalV1)}
+    # oaf-box#16: the orchestrator's other operation is a person's, never a run's.
+    assert by_name["grant_run_files"].spec.callers == frozenset({"orchestrator"})
+    assert by_name["grant_run_files"].spec.kinds == frozenset({"session", "api_key"})
     assert by_name["store_file"].spec.callers == frozenset({"triggers"})
     assert by_name["store_file"].spec.kinds == frozenset({"job"})
 

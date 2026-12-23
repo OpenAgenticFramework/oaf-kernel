@@ -929,6 +929,16 @@ M18_EXPECTED: Expected = {
         False,
         36 * 1024 * 1024,
     ),
+    # oaf-box#16: M9's start of a person's run hands the files of its input to that run, under the
+    # person's own credential, so a run cannot grant itself anything.
+    "grant_run_files": (
+        frozenset({"orchestrator"}),
+        frozenset({"session", "api_key"}),
+        False,
+        ("file.not_found", "file.not_uploaded"),
+        False,
+        1024 * 1024,
+    ),
 }
 
 # M15 section 2 (amended 2026-11-20, glue#377): M9's read of an assistant run's definition at

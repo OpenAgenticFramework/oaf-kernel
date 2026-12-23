@@ -64,6 +64,7 @@ from oaf_kernel.contracts.m18_files import (
     FileState,
     GetFile,
     GetInstallationObjectForRun,
+    GrantRunFiles,
     InstallationObject,
     InstallationObjectChunk,
     InstallationObjectKind,
@@ -77,6 +78,7 @@ from oaf_kernel.contracts.m18_files import (
     OwnerRef,
     PurgeHealth,
     RunFileCreated,
+    RunFilesGranted,
     StoreIntakeFile,
     SweepReport,
     installation_object_key,
@@ -1382,6 +1384,8 @@ class FakeFilesInternal:
         self, files: FakeFiles, package_objects: Mapping[str, Iterable[str]] | None = None
     ) -> None:
         self.files = files
+        #: (tenant, run id) -> the files a person handed to that run (``grant_run_files``).
+        self._granted: dict[tuple[str, str], set[str]] = {}
         # Package identity digest -> the handles of its signatures and certificates, as M5
         # recorded them at install (``PackageMount``); ``oaf-api`` reads them in process.
         self._package_objects: dict[str, frozenset[str]] = {
@@ -1403,9 +1407,27 @@ class FakeFilesInternal:
 
     async def _own(self, ctx: TenantContext, own: OwnerRef, file_id: str) -> FileMeta:
         meta = await self.files.get_file(ctx, file_id)  # another tenant's: file.not_found
-        if meta.owner != own:
+        if meta.owner != own and file_id not in self._granted.get((ctx.tenant_id, own.id), ()):
             raise _err("file.not_found")
         return meta
+
+    async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
+        """A person's start hands these files to ``run_id`` (oaf-box#16): all or none."""
+        ctx = current_tenant_context.get()
+        if ctx is None:
+            raise RuntimeError("FakeFilesInternal is called with a bound credential")
+        if ctx.credential not in ("session", "api_key"):
+            raise ApiError("auth.credential_kind_not_accepted", status=403)
+        if not self.files._credential_is_live(ctx):
+            raise ApiError("auth.unauthenticated", status=401)
+        for file_id in request.file_ids:
+            meta = await self.files.get_file(ctx, file_id)  # not the caller's to read: not_found
+            if meta.state == "tombstoned":
+                raise _err("file.not_found")
+            if meta.state != "stored":
+                raise _err("file.not_uploaded")
+        self._granted.setdefault((ctx.tenant_id, request.run_id), set()).update(request.file_ids)
+        return RunFilesGranted(run_id=request.run_id, file_ids=request.file_ids)
 
     async def create_run_file(self, request: CreateRunFile) -> RunFileCreated:
         ctx, own = self._run_ctx()
