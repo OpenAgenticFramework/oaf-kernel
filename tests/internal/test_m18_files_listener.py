@@ -42,11 +42,13 @@ from oaf_kernel.contracts.m18_files import (
     FilesInternalV1,
     GetFile,
     GetInstallationObjectForRun,
+    GrantRunFiles,
     InstallationObjectChunk,
     IssueDownloadLink,
     Link,
     OwnerRef,
     RunFileCreated,
+    RunFilesGranted,
     StoreIntakeFile,
 )
 from oaf_kernel.db import bind_credential, create_engine
@@ -90,6 +92,10 @@ class Served:
     async def store_file(self, request: StoreIntakeFile) -> FileMeta:
         self.calls.append("store_file")
         return await self.inner.store_file(request)
+
+    async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
+        self.calls.append("grant_run_files")
+        return await self.inner.grant_run_files(request)
 
 
 @pytest.fixture
