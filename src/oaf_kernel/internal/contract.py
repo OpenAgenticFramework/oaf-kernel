@@ -210,17 +210,22 @@ def declared_operations(protocol: type) -> list[Operation]:
     return ops
 
 
-def _holds_secret_bytes(annotation: Any, seen: frozenset[type] = frozenset()) -> bool:
+def _holds_secret_bytes(annotation: Any, seen: frozenset[Any] = frozenset()) -> bool:
     """Whether ``SecretBytes`` can appear anywhere in ``annotation``, nested models included.
 
     Mirrors the detector in ``tests/internal/test_module_contracts.py``: ``T | None``, ``list[T]``,
-    ``dict[str, T]`` and a nested model holding one all count; a ``NewType`` over it counts;
-    ``type[T]`` does not, because the field holds the class rather than a value of it.
+    ``dict[str, T]`` and a nested model holding one all count; a subclass of ``SecretBytes``, a
+    ``NewType`` over it and a PEP 695 alias (``type Payload = SecretBytes``) count; ``type[T]``
+    does not, because the field holds the class rather than a value of it.
     """
     origin = typing.get_origin(annotation)
     if origin is typing.Annotated:
         return _holds_secret_bytes(typing.get_args(annotation)[0], seen)
-    if annotation is SecretBytes:
+    if isinstance(annotation, typing.TypeAliasType):
+        if annotation in seen:  # a self-referencing alias must not recurse for ever
+            return False
+        return _holds_secret_bytes(annotation.__value__, seen | {annotation})
+    if isinstance(annotation, type) and issubclass(annotation, SecretBytes):
         return True
     if (supertype := getattr(annotation, "__supertype__", None)) is not None:
         return _holds_secret_bytes(supertype, seen)  # NewType("X", T)

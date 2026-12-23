@@ -85,6 +85,7 @@ from typing import (
     NamedTuple,
     NewType,
     Protocol,
+    TypeAliasType,
     Union,
     cast,
     get_args,
@@ -1084,8 +1085,12 @@ def _annotation_holds(annotation: Any, target: type, seen: frozenset[type] = fro
     thorough: the input is constrained, so the reader does not have to anticipate every form.
     """
     annotation = _without_metadata(annotation)
-    if annotation is target:
+    if isinstance(annotation, type) and issubclass(annotation, target):
         return True
+    if isinstance(annotation, TypeAliasType):
+        if annotation in seen:  # a self-referencing alias must not recurse for ever
+            return False
+        return _annotation_holds(annotation.__value__, target, seen | {annotation})
     if (supertype := getattr(annotation, "__supertype__", None)) is not None:
         return _annotation_holds(supertype, target, seen)  # NewType("X", T)
     if get_origin(annotation) is type:
@@ -2798,6 +2803,24 @@ def test_the_secret_bytes_detector_sees_a_wrapped_or_nested_field() -> None:
     assert not _secret_bytes_in(type[SecretBytes])
     assert not _secret_bytes_in(SecretStr)
 
+    # A subclass of SecretBytes is still a secret, and a PEP 695 alias must be followed into its
+    # value; neither is reachable by an identity check or a bare get_args() walk.
+    class SubSecretBytes(SecretBytes):
+        pass
+
+    type AliasSecretBytes = SecretBytes
+
+    class Subclassed(BaseModel):
+        value: SubSecretBytes
+
+    class Aliased(BaseModel):
+        value: AliasSecretBytes
+
+    assert _secret_bytes_in(SubSecretBytes)
+    assert _secret_bytes_in(AliasSecretBytes)
+    assert _secret_bytes_in(Subclassed)
+    assert _secret_bytes_in(Aliased)
+
 
 def test_a_secret_bytes_wire_field_is_refused_at_declaration() -> None:
     """A ``SecretBytes`` wire field is refused when the contract is resolved, not at call time.
@@ -2880,6 +2903,63 @@ def test_a_secret_bytes_wire_field_is_refused_at_declaration() -> None:
     with pytest.raises(ValueError) as raised:
         declared_operations(_NestedProbe)
     assert "NestedSecretBytes.inner" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+
+def test_a_secret_bytes_subclass_or_alias_wire_field_is_refused_at_declaration() -> None:
+    """The two annotation shapes an identity check and a bare ``get_args()`` walk both miss.
+
+    A field typed as a subclass of ``SecretBytes`` reaches the wire with raw bytes just like
+    ``SecretBytes`` itself, and ``typing.get_args()`` returns nothing for a PEP 695 alias, so a
+    field typed ``type Payload = SecretBytes`` skipped the check entirely.
+    """
+
+    class SubSecretBytes(SecretBytes):
+        pass
+
+    type AliasSecretBytes = SecretBytes
+
+    class RequestWithSubclass(BaseModel):
+        payload: SubSecretBytes
+
+    class RequestWithAlias(BaseModel):
+        payload: AliasSecretBytes
+
+    class Response(BaseModel):
+        ok: bool
+
+    @contract(module="m99_secret_bytes_subclass", major=1)
+    class _SubclassProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: RequestWithSubclass) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_SubclassProbe)
+    assert "RequestWithSubclass.payload" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+    @contract(module="m99_secret_bytes_alias", major=1)
+    class _AliasProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: RequestWithAlias) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_AliasProbe)
+    assert "RequestWithAlias.payload" in str(raised.value)
     assert "base64" in str(raised.value)
 
 
