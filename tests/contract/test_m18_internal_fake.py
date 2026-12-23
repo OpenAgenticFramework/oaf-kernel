@@ -39,6 +39,9 @@ SECTION_7_INTERNAL = (
     "test_runner_upload_takes_exactly_the_declared_size",
     "test_runner_upload_link_is_redeemed_once",
     "test_runner_files_admit_only_a_run_credential",
+    "test_a_person_hands_a_file_of_the_run_input_to_that_run",
+    "test_a_grant_of_a_file_the_person_cannot_read_grants_nothing",
+    "test_only_a_person_hands_files_to_a_run",
 )
 
 
@@ -85,7 +88,7 @@ class FakeM18InternalHarness:
             self._runs[(tenant, run_id)] = ctx
         return ctx
 
-    def internal(self) -> FilesInternalV1:
+    def internal(self, service: str = "runner") -> FilesInternalV1:
         return self.served
 
     async def store(

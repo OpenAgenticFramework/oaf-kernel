@@ -68,6 +68,7 @@ from oaf_kernel.contracts.m18_files import (
     FilesInternalV1,
     GetFile,
     GetInstallationObjectForRun,
+    GrantRunFiles,
     InstallationObjectChunk,
     InstallationObjectKind,
     IssueDownloadLink,
@@ -1042,7 +1043,11 @@ class M18InternalHarness(ContractHarness, Protocol):
         """The run's own ``run`` credential, the same one each time for one run."""
         ...
 
-    def internal(self) -> FilesInternalV1: ...
+    def internal(self, service: str = "runner") -> FilesInternalV1:
+        """``FilesInternalV1`` as ``service`` calls it: ``runner`` for a run's own files,
+        ``orchestrator`` for ``grant_run_files`` (oaf-box#16)."""
+        ...
+
     async def store(
         self,
         tenant: str,
@@ -1288,6 +1293,82 @@ class M18FilesInternalSuite(ContractSuite):
             == refused
         )
         assert (await _as(ctx, lambda: api.get_file(GetFile(file_id=mine.id)))).id == mine.id
+
+    # --- a person's files handed to one run (oaf-box#16) ----------------------------------------
+
+    async def _person_file(self, harness: M18InternalHarness, tenant: str) -> FileMeta:
+        """A stored file a person uploaded for an agent: not any run's."""
+        return await harness.store(tenant, OwnerRef(kind="agent", id="agt_m18_planted"), OTHER)
+
+    async def test_a_person_hands_a_file_of_the_run_input_to_that_run(
+        self, harness: M18InternalHarness
+    ) -> None:
+        upload = await self._person_file(harness, TENANT_A)
+        run, other = await harness.run(TENANT_A), await harness.run(TENANT_A)
+        ctx, other_ctx = (
+            await harness.run_context(TENANT_A, run),
+            await harness.run_context(TENANT_A, other),
+        )
+        runner = harness.internal()
+        read = GetFile(file_id=upload.id)
+        # Before the start hands it over, the run cannot see it.
+        assert await _code_as(ctx, partial(runner.get_file, read)) == "file.not_found"
+        session = await harness.context(TENANT_A, "session", "owner")
+        orchestrator = harness.internal("orchestrator")
+        granted = await _as(
+            session,
+            lambda: orchestrator.grant_run_files(GrantRunFiles(run_id=run, file_ids=(upload.id,))),
+        )
+        assert (granted.run_id, granted.file_ids) == (run, (upload.id,))
+        meta = await _as(ctx, lambda: runner.get_file(read))
+        assert (meta.id, meta.owner) == (upload.id, OwnerRef(kind="agent", id="agt_m18_planted"))
+        link = await _as(
+            ctx, lambda: runner.issue_download_link(IssueDownloadLink(file_id=upload.id))
+        )
+        assert (await harness.download(link)).data == OTHER
+        # Granting again changes nothing, and no other run gained it.
+        await _as(
+            session,
+            lambda: orchestrator.grant_run_files(GrantRunFiles(run_id=run, file_ids=(upload.id,))),
+        )
+        assert await _code_as(other_ctx, partial(runner.get_file, read)) == "file.not_found"
+
+    async def test_a_grant_of_a_file_the_person_cannot_read_grants_nothing(
+        self, harness: M18InternalHarness
+    ) -> None:
+        mine = await self._person_file(harness, TENANT_A)
+        theirs = await self._person_file(harness, TENANT_B)
+        run = await harness.run(TENANT_A)
+        ctx = await harness.run_context(TENANT_A, run)
+        session = await harness.context(TENANT_A, "session", "owner")
+        orchestrator, runner = harness.internal("orchestrator"), harness.internal()
+        for files in ((theirs.id,), (mine.id, theirs.id), ("fil_" + "0" * 32,)):
+            request = GrantRunFiles(run_id=run, file_ids=files)
+            code = await _code_as(session, partial(orchestrator.grant_run_files, request))
+            assert code == "file.not_found", files
+        # All or none: the readable file of the refused pair was not handed over either.
+        assert await _code_as(ctx, partial(runner.get_file, GetFile(file_id=mine.id))) == (
+            "file.not_found"
+        )
+        await _as(
+            session,
+            lambda: orchestrator.grant_run_files(GrantRunFiles(run_id=run, file_ids=(mine.id,))),
+        )
+        assert (await _as(ctx, lambda: runner.get_file(GetFile(file_id=mine.id)))).id == mine.id
+
+    async def test_only_a_person_hands_files_to_a_run(self, harness: M18InternalHarness) -> None:
+        upload = await self._person_file(harness, TENANT_A)
+        run = await harness.run(TENANT_A)
+        ctx = await harness.run_context(TENANT_A, run)
+        orchestrator = harness.internal("orchestrator")
+        request = GrantRunFiles(run_id=run, file_ids=(upload.id,))
+        # A run cannot hand itself (or anyone) a file: no person checked it.
+        assert await _code_as(ctx, partial(orchestrator.grant_run_files, request)) == (
+            "auth.credential_kind_not_accepted"
+        )
+        assert await _code_as(
+            ctx, partial(harness.internal().get_file, GetFile(file_id=upload.id))
+        ) == ("file.not_found")
 
 
 # --- package objects over the listener (oaf-kernel#185) -------------------------------------------

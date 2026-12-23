@@ -46,7 +46,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
-from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, model_validator
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.internal.contract import DEFAULT_MAX_BODY_BYTES, contract, operation
@@ -78,6 +78,9 @@ __all__ = [
     "FilesInternalV1",
     "FilesMaintenance",
     "GetFile",
+    "GrantRunFiles",
+    "MAX_GRANTED_RUN_FILES",
+    "RunFilesGranted",
     "INTAKE_FILE_MAX_BYTES",
     "STORE_INTAKE_FILE_MAX_BODY_BYTES",
     "StoreIntakeFile",
@@ -642,6 +645,49 @@ class IssueDownloadLink(_Model):
     file_id: str = Field(min_length=1)
 
 
+# --- a person's files handed to one run (oaf-box#16) ----------------------------------------------
+#
+# A run reads its own run's files over the listener, and nothing else. A person who starts a run
+# with a file in its input (``{"$file": ...}``, a ``FileRef``) gives that run the file: M9 calls
+# ``grant_run_files`` under the starter's own credential before the run's row exists, and M18
+# admits it only for files that credential may read now, ``stored``. From then on ``get_file`` and
+# ``issue_download_link`` answer that run for those files as for its own. Nothing else changes:
+# the file keeps its owner and its expiry, no other run gains it, and the grant goes with the file.
+#
+# **Only a person's credential grants.** ``session`` and ``api_key``; never a ``run`` (a run's
+# files go down to a child by other rules), a ``job``, or a trigger's firing. So a webhook body or
+# an email that names a ``$file`` of the tenant gives its run nothing: no person checked it.
+#
+# **The run is named by the request** because it does not exist yet. A grant for an id no run ever
+# takes is inert. A person can only grant what they could read and hand over anyway.
+
+#: The most files one start may hand to its run.
+MAX_GRANTED_RUN_FILES = 20
+
+
+class GrantRunFiles(_Model):
+    """The files of a run's input that its starter hands to it."""
+
+    run_id: str = Field(min_length=1, max_length=64)
+    file_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_GRANTED_RUN_FILES)
+
+    @field_validator("file_ids")
+    @classmethod
+    def _once_each(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("a file is named once")
+        if any(not f for f in value):
+            raise ValueError("a file id is not empty")
+        return value
+
+
+class RunFilesGranted(_Model):
+    """The files the run may now read, in the order asked."""
+
+    run_id: str
+    file_ids: tuple[str, ...]
+
+
 # --- package objects over the listener (oaf-kernel#185) -------------------------------------------
 #
 # ``start_box`` mounts each package the box names (ADR 0002 rule 5): its archive, its signatures
@@ -752,7 +798,8 @@ class FilesInternalV1(Protocol):
     list over the run's threshold, carried as an ``ItemsRef`` (oaf-kernel#221).
     ``get_installation_object_for_run`` (oaf-kernel#185) reaches objects of packages the caller's
     run pins only, and ``store_file`` (oaf-kernel#213) is the email-intake job's, for files of
-    its own firing's trigger only."""
+    its own firing's trigger only. ``grant_run_files`` (oaf-box#16) is M9's, under a person's
+    credential, handing the files of a run's input to that run."""
 
     @operation(
         callers=frozenset({"runner", "orchestrator"}),
@@ -836,4 +883,20 @@ class FilesInternalV1(Protocol):
         bound to a firing of an email trigger and ``trigger_id`` is that firing's trigger;
         ``file.too_large`` past ``INTAKE_FILE_MAX_BYTES``; ``file.storage_unavailable`` when the
         object store is down."""
+        ...
+
+    @operation(
+        callers=frozenset({"orchestrator"}),
+        kinds=frozenset({"session", "api_key"}),
+        mutating=True,
+        errors=("file.not_found", "file.not_uploaded"),
+        max_body_bytes=DEFAULT_MAX_BODY_BYTES,
+        returns_secret=False,
+    )
+    async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
+        """M9's start of a person's run (oaf-box#16): run ``run_id`` may read these files through
+        ``get_file`` and ``issue_download_link`` as its own. All or none: ``file.not_found`` for a
+        file the caller may not read (another tenant's, one it cannot see, none at all),
+        ``file.not_uploaded`` for a pending one, and then nothing is granted. Granting again is a
+        no-op."""
         ...
