@@ -132,6 +132,7 @@ __all__ = [
     "ReferrerKind",
     "SearchChunk",
     "SearchResult",
+    "SourcePagesWithoutText",
     "TextOnlyReason",
     "Thread",
     "ThreadMessage",
@@ -659,9 +660,27 @@ class ChunkIn(BaseModel):
         return self
 
 
+class SourcePagesWithoutText(BaseModel):
+    """The pages of one PDF source that gave no text (oaf-box#32): a scanned, image-only or blank
+    page, by its 1-based page number in the file, in order. The set was built from the other
+    pages, so without this a reader takes part of a document for all of it."""
+
+    model_config = _MODEL
+
+    source_id: str = Field(min_length=1)
+    pages: tuple[int, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _pages_are_page_numbers(self) -> Self:
+        if any(page < 1 for page in self.pages) or list(self.pages) != sorted(set(self.pages)):
+            raise ValueError("pages are 1-based page numbers, each once, in order")
+        return self
+
+
 class IngestionOutcome(BaseModel):
     """``complete_set``: token counts, embedding model and dimension, or failure with a reason
-    code."""
+    code. ``pages_without_text`` (additive, oaf-box#32) names, per source, the PDF pages the set
+    could not read; a source with none is left out, and a failed ingestion names none."""
 
     model_config = _MODEL
 
@@ -670,6 +689,7 @@ class IngestionOutcome(BaseModel):
     embedding_model: str | None = Field(default=None, min_length=1)
     embedding_dimension: int | None = Field(default=None, ge=1)
     reason_code: str | None = None
+    pages_without_text: tuple[SourcePagesWithoutText, ...] = ()
 
     @model_validator(mode="after")
     def _failure_names_a_reason(self) -> Self:
@@ -677,6 +697,11 @@ class IngestionOutcome(BaseModel):
             raise ValueError("a failed ingestion names its reason code, and only a failed one")
         if (self.embedding_model is None) != (self.embedding_dimension is None):
             raise ValueError("an embedding model names its dimension")
+        if not self.ok and self.pages_without_text:
+            raise ValueError("a failed ingestion names no pages: the set was not built")
+        sources = [entry.source_id for entry in self.pages_without_text]
+        if len(sources) != len(set(sources)):
+            raise ValueError("each source is named once")
         return self
 
 

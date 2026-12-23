@@ -50,6 +50,7 @@ from oaf_kernel.contracts.m06_agents import (
     Referrer,
     SearchChunk,
     SearchResult,
+    SourcePagesWithoutText,
     Thread,
     ThreadMessage,
 )
@@ -800,6 +801,7 @@ SLICE_MODELS: tuple[type[BaseModel], ...] = (
     Referrer,
     SearchChunk,
     SearchResult,
+    SourcePagesWithoutText,
 )
 
 #: A field whose name ends in one of these, or is one of these, names a thing rather than holding
