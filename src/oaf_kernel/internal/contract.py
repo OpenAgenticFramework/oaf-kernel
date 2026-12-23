@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretBytes
 
 from oaf_kernel.context import CredentialKind
 from oaf_kernel.errors import assert_known_code
@@ -83,9 +83,10 @@ def operation[F: Callable[..., Any]](
 
     ``returns_secret=True`` (ADR 0020 amendment 7; today ``M01.issue_broker_token`` and
     ``M03.use_secret``): the operation is never deduplicated (its response is never stored; a retry
-    mints or reads again), the adapter sends its ``SecretStr`` and ``SecretBytes`` values unmasked
-    in both directions (every other operation keeps them masked), and neither its request nor its
-    response is ever logged.
+    mints or reads again), the adapter sends its ``SecretStr`` values unmasked in both directions
+    (every other operation keeps them masked), and neither its request nor its response is ever
+    logged. A wire model cannot hold ``SecretBytes``, on this or any operation: bytes cross
+    internal operations as base64 text (see ``declared_operations``).
 
     ``deduplicated=False`` (mutating operations only): the client still sends the bound key and the
     server still requires one, but the server writes no idempotency row, so a repeat runs again.
@@ -177,6 +178,10 @@ def declared_operations(protocol: type) -> list[Operation]:
     """Every ``@operation`` of ``protocol`` and the protocols it extends, models resolved.
 
     Inherited operations come first (base to derived); an override replaces the inherited one.
+    A request or response model holding ``SecretBytes`` is refused with a ``ValueError`` naming
+    the field: the adapter reveals a secret to its raw bytes before serialising, so a non-UTF-8
+    value cannot cross the wire (oaf-kernel#63). Bytes travel as base64 text instead: a
+    ``Base64Bytes`` field, or a ``SecretStr`` holding base64 on a ``returns_secret`` operation.
     """
     ops: list[Operation] = []
     for name, member in _members(protocol).items():
@@ -191,8 +196,46 @@ def declared_operations(protocol: type) -> list[Operation]:
         for model in (request, response):
             if not (isinstance(model, type) and issubclass(model, BaseModel)):
                 raise TypeError(f"{protocol.__name__}.{name}: request and response are models")
+            for field, info in model.model_fields.items():
+                if _holds_secret_bytes(info.annotation):
+                    raise ValueError(
+                        f"{protocol.__name__}.{name}: {model.__name__}.{field} holds SecretBytes; "
+                        "bytes cross internal operations as base64 text (use Base64Bytes, or a "
+                        "SecretStr holding base64 on a returns_secret operation)"
+                    )
         assert request is not None and response is not None
         ops.append(Operation(name, spec, request, response))
     if not ops:
         raise TypeError(f"{protocol.__name__} declares no operations")
     return ops
+
+
+def _holds_secret_bytes(annotation: Any, seen: frozenset[Any] = frozenset()) -> bool:
+    """Whether ``SecretBytes`` can appear anywhere in ``annotation``, nested models included.
+
+    Mirrors the detector in ``tests/internal/test_module_contracts.py``: ``T | None``, ``list[T]``,
+    ``dict[str, T]`` and a nested model holding one all count; a subclass of ``SecretBytes``, a
+    ``NewType`` over it and a PEP 695 alias (``type Payload = SecretBytes``) count; ``type[T]``
+    does not, because the field holds the class rather than a value of it.
+    """
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _holds_secret_bytes(typing.get_args(annotation)[0], seen)
+    if isinstance(annotation, typing.TypeAliasType):
+        if annotation in seen:  # a self-referencing alias must not recurse for ever
+            return False
+        return _holds_secret_bytes(annotation.__value__, seen | {annotation})
+    if isinstance(annotation, type) and issubclass(annotation, SecretBytes):
+        return True
+    if (supertype := getattr(annotation, "__supertype__", None)) is not None:
+        return _holds_secret_bytes(supertype, seen)  # NewType("X", T)
+    if origin is type:
+        return False  # type[T] holds the class, not a T
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation in seen:  # a self-referencing model must not recurse for ever
+            return False
+        return any(
+            _holds_secret_bytes(info.annotation, seen | {annotation})
+            for info in annotation.model_fields.values()
+        )
+    return any(_holds_secret_bytes(arg, seen) for arg in typing.get_args(annotation))

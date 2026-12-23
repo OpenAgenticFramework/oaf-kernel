@@ -85,6 +85,7 @@ from typing import (
     NamedTuple,
     NewType,
     Protocol,
+    TypeAliasType,
     Union,
     cast,
     get_args,
@@ -1084,8 +1085,12 @@ def _annotation_holds(annotation: Any, target: type, seen: frozenset[type] = fro
     thorough: the input is constrained, so the reader does not have to anticipate every form.
     """
     annotation = _without_metadata(annotation)
-    if annotation is target:
+    if isinstance(annotation, type) and issubclass(annotation, target):
         return True
+    if isinstance(annotation, TypeAliasType):
+        if annotation in seen:  # a self-referencing alias must not recurse for ever
+            return False
+        return _annotation_holds(annotation.__value__, target, seen | {annotation})
     if (supertype := getattr(annotation, "__supertype__", None)) is not None:
         return _annotation_holds(supertype, target, seen)  # NewType("X", T)
     if get_origin(annotation) is type:
@@ -2807,6 +2812,165 @@ def test_the_secret_bytes_detector_sees_a_wrapped_or_nested_field() -> None:
     assert _secret_bytes_in(NewType("AliasedSecret", SecretBytes))
     assert not _secret_bytes_in(type[SecretBytes])
     assert not _secret_bytes_in(SecretStr)
+
+    # A subclass of SecretBytes is still a secret, and a PEP 695 alias must be followed into its
+    # value; neither is reachable by an identity check or a bare get_args() walk.
+    class SubSecretBytes(SecretBytes):
+        pass
+
+    type AliasSecretBytes = SecretBytes
+
+    class Subclassed(BaseModel):
+        value: SubSecretBytes
+
+    class Aliased(BaseModel):
+        value: AliasSecretBytes
+
+    assert _secret_bytes_in(SubSecretBytes)
+    assert _secret_bytes_in(AliasSecretBytes)
+    assert _secret_bytes_in(Subclassed)
+    assert _secret_bytes_in(Aliased)
+
+
+def test_a_secret_bytes_wire_field_is_refused_at_declaration() -> None:
+    """A ``SecretBytes`` wire field is refused when the contract is resolved, not at call time.
+
+    The adapter reveals a secret to its raw bytes before serialising (``_wire`` -> ``_reveal`` ->
+    ``to_jsonable_python``), and a key, seed or sealed blob is arbitrary bytes, so a value that is
+    not valid UTF-8 raises ``UnicodeDecodeError`` on the wire (oaf-kernel#63). A wire model
+    therefore carries bytes as base64 text (``Base64Bytes``, or a ``SecretStr`` holding base64 on a
+    ``returns_secret`` operation), and ``declared_operations`` refuses ``SecretBytes`` before any
+    value can reach the wire, naming the field and the base64 alternative.
+    """
+
+    non_utf8 = SecretBytes(b"\xde\xad\xbe\xef")  # a key need not be UTF-8 text
+
+    class RequestWithSecretBytes(BaseModel):
+        payload: SecretBytes
+
+    class ResponseWithSecretBytes(BaseModel):
+        payload: SecretBytes
+
+    class NestedSecretBytes(BaseModel):
+        inner: RequestWithSecretBytes
+
+    class Response(BaseModel):
+        ok: bool
+
+    # The value that used to fail only at serialisation: constructing it is fine, declaring it is
+    # what the adapter now refuses.
+    assert (
+        RequestWithSecretBytes(payload=non_utf8).payload.get_secret_value() == b"\xde\xad\xbe\xef"
+    )
+
+    @contract(module="m99_secret_bytes_request", major=1)
+    class _RequestProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: RequestWithSecretBytes) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_RequestProbe)
+    message = str(raised.value)
+    assert "RequestWithSecretBytes.payload" in message
+    assert "base64" in message
+
+    @contract(module="m99_secret_bytes_response", major=1)
+    class _ResponseProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: Response) -> ResponseWithSecretBytes: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_ResponseProbe)
+    assert "ResponseWithSecretBytes.payload" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+    @contract(module="m99_secret_bytes_nested", major=1)
+    class _NestedProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: NestedSecretBytes) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_NestedProbe)
+    assert "NestedSecretBytes.inner" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+
+def test_a_secret_bytes_subclass_or_alias_wire_field_is_refused_at_declaration() -> None:
+    """The two annotation shapes an identity check and a bare ``get_args()`` walk both miss.
+
+    A field typed as a subclass of ``SecretBytes`` reaches the wire with raw bytes just like
+    ``SecretBytes`` itself, and ``typing.get_args()`` returns nothing for a PEP 695 alias, so a
+    field typed ``type Payload = SecretBytes`` skipped the check entirely.
+    """
+
+    class SubSecretBytes(SecretBytes):
+        pass
+
+    type AliasSecretBytes = SecretBytes
+
+    class RequestWithSubclass(BaseModel):
+        payload: SubSecretBytes
+
+    class RequestWithAlias(BaseModel):
+        payload: AliasSecretBytes
+
+    class Response(BaseModel):
+        ok: bool
+
+    @contract(module="m99_secret_bytes_subclass", major=1)
+    class _SubclassProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: RequestWithSubclass) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_SubclassProbe)
+    assert "RequestWithSubclass.payload" in str(raised.value)
+    assert "base64" in str(raised.value)
+
+    @contract(module="m99_secret_bytes_alias", major=1)
+    class _AliasProbe(Protocol):
+        @operation(
+            callers=frozenset({"auth"}),
+            kinds=None,
+            mutating=False,
+            errors=(),
+            max_body_bytes=ADR_DEFAULT_MAX_BODY_BYTES,
+            returns_secret=True,
+        )
+        async def reveal(self, request: RequestWithAlias) -> Response: ...
+
+    with pytest.raises(ValueError) as raised:
+        declared_operations(_AliasProbe)
+    assert "RequestWithAlias.payload" in str(raised.value)
+    assert "base64" in str(raised.value)
 
 
 # The field forms a wire model may use. Anything outside this set fails the test below rather than
