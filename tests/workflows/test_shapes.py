@@ -3,6 +3,8 @@
 
 """Declared output shapes and draft scope shapes (OpenAgenticFramework#628)."""
 
+import pytest
+
 from oaf_kernel.contracts.m08_workflows import (
     Edge,
     Node,
@@ -11,7 +13,7 @@ from oaf_kernel.contracts.m08_workflows import (
     WorkflowGraph,
     WorkflowSettings,
 )
-from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, output_shape_for
+from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, output_shape_for, settings_errors
 from oaf_kernel.workflows.shapes import draft_scope_shapes
 from oaf_kernel.workflows.shapes import tested_digest as digest_of
 
@@ -74,6 +76,42 @@ def test_subworkflow_shape_only_when_not_awaited() -> None:
 def test_agent_item_is_answer_data_files_run() -> None:
     shape = output_shape_for(_kind("agent.published"), _node("a", "agent.published", agent_id="x"))
     assert shape is not None and set(shape["properties"]) == {"answer", "data", "files", "run"}
+
+
+_AGENT_NODES = {
+    "agent.published": {"agent_id": "agt_1"},
+    "agent.quick": {
+        "quick_agent": {
+            "prompt": "Classify it.",
+            "model": {"provider_id": "prov_1", "model_name": "some-model"},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize("slug", sorted(_AGENT_NODES))
+def test_agent_kinds_declare_source_only_when_kept(slug: str) -> None:
+    """``keep_source`` on adds ``source``, the item the step was given (oaf-orchestrator#9). Off or
+    absent, the shape is the one every published workflow was checked against."""
+    plain = {"answer", "data", "files", "run"}
+    for extra, fields in (
+        ({}, plain),
+        ({"keep_source": False}, plain),
+        ({"keep_source": True}, plain | {"source"}),
+    ):
+        shape = output_shape_for(_kind(slug), _node("a", slug, **_AGENT_NODES[slug], **extra))
+        assert shape is not None and set(shape["properties"]) == fields
+    assert shape["properties"]["source"] == {"type": "object"}  # open: any field under it
+
+
+@pytest.mark.parametrize("slug", sorted(_AGENT_NODES))
+def test_keep_source_must_be_a_boolean(slug: str) -> None:
+    good = _node("a", slug, **_AGENT_NODES[slug], keep_source=True)
+    before = settings_errors(_kind(slug), _node("a", slug, **_AGENT_NODES[slug]))
+    assert settings_errors(_kind(slug), good) == before == []
+    for wrong in ("true", 1, "{{ item.keep }}"):
+        node = _node("a", slug, **_AGENT_NODES[slug], keep_source=wrong)
+        assert any("keep_source" in e for e in settings_errors(_kind(slug), node))
 
 
 def test_only_a_node_with_one_declared_feeder_takes_its_shape() -> None:
