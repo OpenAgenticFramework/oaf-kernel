@@ -1418,8 +1418,12 @@ class FakeFilesInternal:
             raise RuntimeError("FakeFilesInternal is called with a bound credential")
         if ctx.credential not in ("session", "api_key"):
             raise ApiError("auth.credential_kind_not_accepted", status=403)
+        if not self.files._credential_is_live(ctx):
+            raise ApiError("auth.unauthenticated", status=401)
         for file_id in request.file_ids:
             meta = await self.files.get_file(ctx, file_id)  # not the caller's to read: not_found
+            if meta.state == "tombstoned":
+                raise _err("file.not_found")
             if meta.state != "stored":
                 raise _err("file.not_uploaded")
         self._granted.setdefault((ctx.tenant_id, request.run_id), set()).update(request.file_ids)

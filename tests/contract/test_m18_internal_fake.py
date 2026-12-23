@@ -160,3 +160,64 @@ async def test_the_fake_refuses_a_call_with_no_bound_credential() -> None:
     served = FakeFilesInternal(FakeFiles())
     with pytest.raises(RuntimeError):
         await served.get_file(GetFile(file_id="fil_" + "0" * 32))
+
+
+# --- grant_run_files, the cases the shared suite has no step for (oaf-box#16) ---------------------
+
+
+async def test_a_grant_of_a_pending_or_deleted_file_grants_nothing() -> None:
+    from oaf_kernel.contracts.m18_files import GetFile, GrantRunFiles, OwnerRef
+    from oaf_kernel.db import bind_credential
+    from oaf_kernel.errors import ApiError
+
+    h = FakeM18InternalHarness()
+    tenant = "ten_m18_planted_a"
+    session = h.fake.context(tenant, "session")
+    owner = OwnerRef(kind="agent", id="agt_m18_planted")
+    pending, _ = await h.fake.create_file(session, owner, "a.pdf", "application/pdf", 3)
+    gone = await h.fake.store_file(session, owner, "b.pdf", "application/pdf", _one(b"abc"))
+    await h.fake.delete_file(session, gone.id)
+    kept = await h.fake.store_file(session, owner, "c.pdf", "application/pdf", _one(b"abc"))
+    run = await h.run(tenant)
+    run_ctx = await h.run_context(tenant, run)
+    for files, code in (
+        ((pending.id,), "file.not_uploaded"),
+        ((kept.id, pending.id), "file.not_uploaded"),
+        ((gone.id,), "file.not_found"),
+    ):
+        with bind_credential(session), pytest.raises(ApiError) as caught:
+            await h.served.grant_run_files(GrantRunFiles(run_id=run, file_ids=files))
+        assert caught.value.code == code, files
+    with bind_credential(run_ctx), pytest.raises(ApiError) as caught:
+        await h.served.get_file(GetFile(file_id=kept.id))
+    assert caught.value.code == "file.not_found"  # the refused pair handed over nothing
+
+
+async def test_a_job_or_a_revoked_session_cannot_grant() -> None:
+    from oaf_kernel.contracts.m18_files import GrantRunFiles, OwnerRef
+    from oaf_kernel.db import bind_credential
+    from oaf_kernel.errors import ApiError
+
+    h = FakeM18InternalHarness()
+    tenant = "ten_m18_planted_a"
+    session = h.fake.context(tenant, "session")
+    upload = await h.fake.store_file(
+        session,
+        OwnerRef(kind="agent", id="agt_m18_planted"),
+        "a.pdf",
+        "application/pdf",
+        _one(b"x"),
+    )
+    run = await h.run(tenant)
+    request = GrantRunFiles(run_id=run, file_ids=(upload.id,))
+    job = h.fake.context(tenant, "job")
+    with bind_credential(job), pytest.raises(ApiError) as caught:
+        await h.served.grant_run_files(request)
+    assert caught.value.code == "auth.credential_kind_not_accepted"
+    revoked = h.fake.context(tenant, "session")
+    h.fake.revoke(revoked)
+    with bind_credential(revoked), pytest.raises(ApiError) as caught:
+        await h.served.grant_run_files(request)
+    assert caught.value.code == "auth.unauthenticated"
+    with bind_credential(session):
+        assert (await h.served.grant_run_files(request)).file_ids == (upload.id,)
