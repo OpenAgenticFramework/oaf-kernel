@@ -1356,19 +1356,44 @@ class M18FilesInternalSuite(ContractSuite):
         )
         assert (await _as(ctx, lambda: runner.get_file(GetFile(file_id=mine.id)))).id == mine.id
 
-    async def test_only_a_person_hands_files_to_a_run(self, harness: M18InternalHarness) -> None:
-        upload = await self._person_file(harness, TENANT_A)
-        run = await harness.run(TENANT_A)
-        ctx = await harness.run_context(TENANT_A, run)
-        orchestrator = harness.internal("orchestrator")
-        request = GrantRunFiles(run_id=run, file_ids=(upload.id,))
-        # A run cannot hand itself (or anyone) a file: no person checked it.
-        assert await _code_as(ctx, partial(orchestrator.grant_run_files, request)) == (
-            "auth.credential_kind_not_accepted"
+    async def test_a_run_hands_on_only_a_file_it_may_read(
+        self, harness: M18InternalHarness
+    ) -> None:
+        """oaf-orchestrator#40: a parent run hands a child a file of its own or one that was
+        handed to it, and nothing else; it cannot hand itself a file either."""
+        handed = await self._person_file(harness, TENANT_A)
+        hidden = await self._person_file(harness, TENANT_A)
+        parent, ctx, own = await self._own_stored_file(harness, TENANT_A)
+        child = await harness.run(TENANT_A)
+        child_ctx = await harness.run_context(TENANT_A, child)
+        orchestrator, runner = harness.internal("orchestrator"), harness.internal()
+        session = await harness.context(TENANT_A, "session", "owner")
+        await _as(
+            session,
+            lambda: orchestrator.grant_run_files(
+                GrantRunFiles(run_id=parent, file_ids=(handed.id,))
+            ),
         )
-        assert await _code_as(
-            ctx, partial(harness.internal().get_file, GetFile(file_id=upload.id))
-        ) == ("file.not_found")
+        for target, files in (
+            (parent, (hidden.id,)),
+            (child, (hidden.id,)),
+            (child, (own.id, hidden.id)),
+        ):
+            refused = GrantRunFiles(run_id=target, file_ids=files)
+            code = await _code_as(ctx, partial(orchestrator.grant_run_files, refused))
+            assert code == "file.not_found", (target, files)
+        # All or none: the child has not gained the readable file of the refused pair.
+        for file in (own, hidden, handed):
+            read = partial(runner.get_file, GetFile(file_id=file.id))
+            assert await _code_as(child_ctx, read) == "file.not_found"
+        assert await _code_as(ctx, partial(runner.get_file, GetFile(file_id=hidden.id))) == (
+            "file.not_found"
+        )
+        both = GrantRunFiles(run_id=child, file_ids=(own.id, handed.id))
+        await _as(ctx, lambda: orchestrator.grant_run_files(both))
+        for file in (own, handed):
+            read_as = GetFile(file_id=file.id)
+            assert (await _as(child_ctx, partial(runner.get_file, read_as))).id == file.id
 
 
 # --- package objects over the listener (oaf-kernel#185) -------------------------------------------

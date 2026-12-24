@@ -118,7 +118,7 @@ def test_the_orchestrator_is_not_admitted_to_any_other_operation() -> None:
     by_name = {op.name: op for op in declared_operations(FilesInternalV1)}
     # oaf-box#16: the orchestrator's other operation is a person's, never a run's.
     assert by_name["grant_run_files"].spec.callers == frozenset({"orchestrator"})
-    assert by_name["grant_run_files"].spec.kinds == frozenset({"session", "api_key"})
+    assert by_name["grant_run_files"].spec.kinds == frozenset({"session", "api_key", "run"})
     assert by_name["store_file"].spec.callers == frozenset({"triggers"})
     assert by_name["store_file"].spec.kinds == frozenset({"job"})
 

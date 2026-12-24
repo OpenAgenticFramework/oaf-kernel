@@ -1384,7 +1384,7 @@ class FakeFilesInternal:
         self, files: FakeFiles, package_objects: Mapping[str, Iterable[str]] | None = None
     ) -> None:
         self.files = files
-        #: (tenant, run id) -> the files a person handed to that run (``grant_run_files``).
+        #: (tenant, run id) -> the files its starter handed to that run (``grant_run_files``).
         self._granted: dict[tuple[str, str], set[str]] = {}
         # Package identity digest -> the handles of its signatures and certificates, as M5
         # recorded them at install (``PackageMount``); ``oaf-api`` reads them in process.
@@ -1412,16 +1412,20 @@ class FakeFilesInternal:
         return meta
 
     async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
-        """A person's start hands these files to ``run_id`` (oaf-box#16): all or none."""
+        """A start hands these files to ``run_id``: all or none, each one its starter, a person
+        (oaf-box#16) or a parent run (oaf-orchestrator#40), may read."""
         ctx = current_tenant_context.get()
         if ctx is None:
             raise RuntimeError("FakeFilesInternal is called with a bound credential")
-        if ctx.credential not in ("session", "api_key"):
+        if ctx.credential not in ("session", "api_key", "run"):
             raise ApiError("auth.credential_kind_not_accepted", status=403)
         if not self.files._credential_is_live(ctx):
             raise ApiError("auth.unauthenticated", status=401)
         for file_id in request.file_ids:
-            meta = await self.files.get_file(ctx, file_id)  # not the caller's to read: not_found
+            if ctx.credential == "run":
+                meta = await self._own(ctx, OwnerRef(kind="run", id=ctx.actor.id), file_id)
+            else:
+                meta = await self.files.get_file(ctx, file_id)  # not theirs to read: not_found
             if meta.state == "tombstoned":
                 raise _err("file.not_found")
             if meta.state != "stored":
