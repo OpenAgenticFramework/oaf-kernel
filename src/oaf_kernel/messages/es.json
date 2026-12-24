@@ -119,6 +119,7 @@
   "engine.llm_error": "El modelo de IA devolvió un error.",
   "engine.not_found": "Motor o versión de motor desconocidos.",
   "engine.output_invalid": "La respuesta del agente no coincidió con su esquema de salida.",
+  "engine.page_not_read": "El agente no leyó la página que recibió. En sus instrucciones, dile que lea la dirección.",
   "engine.provider_unsupported": "Este motor no puede usar ese proveedor.",
   "engine.setting_unsupported": "Este motor no admite ese ajuste.",
   "expression.invalid": "La expresión recorre un mapa, cuyo orden no es fijo. Recorre una lista en su lugar.",

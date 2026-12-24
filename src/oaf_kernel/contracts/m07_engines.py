@@ -126,6 +126,8 @@ ERROR_CODES: dict[str, int] = {
     "engine.provider_unsupported": 400,
     "engine.cannot_resume": 409,
     "engine.gave_up": 422,
+    # Amended 2026-12-23 (oaf-engines#72): given only a web address, and the page was never read.
+    "engine.page_not_read": 422,
     "engine.limit_max_steps": 422,
     "engine.limit_max_spend": 422,
     "engine.llm_error": 502,

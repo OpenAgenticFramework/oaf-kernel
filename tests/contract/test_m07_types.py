@@ -737,7 +737,7 @@ def test_unknown_usage_is_the_contracts_own_word() -> None:
 
 
 def test_every_error_code_is_catalogued_with_a_plausible_status() -> None:
-    assert len(ERROR_CODES) == 13
+    assert len(ERROR_CODES) == 14
     for code, status in ERROR_CODES.items():
         assert_known_code(code)
         # ``git.checkout_failed`` is slice 2's (S10-7): the harness's clone, before any turn.
