@@ -645,25 +645,25 @@ class IssueDownloadLink(_Model):
     file_id: str = Field(min_length=1)
 
 
-# --- a person's files handed to one run (oaf-box#16) ----------------------------------------------
+# --- files handed to one run by its start (oaf-box#16) --------------------------------------------
 #
 # A run reads its own run's files over the listener, and nothing else. A person who starts a run
 # with a file in its input (``{"$file": ...}``, a ``FileRef``) gives that run the file: M9 calls
 # ``grant_run_files`` under the starter's own credential before the run's row exists, and M18
 # admits it only for files that credential may read now, ``stored``. From then on ``get_file`` and
 # ``issue_download_link`` answer that run for those files as for its own. Nothing else changes:
-# the file keeps its owner and its expiry, no other run gains it, and the grant goes with the file.
+# the file keeps its owner and its expiry, only the run named gains it, and the grant goes with it.
 #
 # **A person's credential grants what the person may read; a run's grants what the run may read**
 # (oaf-orchestrator#40). M9 calls it under a ``run`` credential when that run starts a child whose
 # input names a file, so a workflow's agent step can read the file its workflow was started with.
 # A run cannot widen anything this way: it hands on only a file of its own, one of a child it waits
 # for, or one that was handed to it. Never a ``job`` or a trigger's firing, so a webhook body or an
-# email that names a ``$file`` of the tenant gives its run nothing, and that run has nothing to
-# hand down: no person checked it. ``orchestrator`` is the only caller, so a box cannot ask.
+# email that names a ``$file`` of the tenant gives its run nothing, and that run cannot hand the
+# file down either: no person checked it. ``orchestrator`` is the only caller, so a box cannot ask.
 #
 # **The run is named by the request** because it does not exist yet. A grant for an id no run ever
-# takes is inert. A person can only grant what they could read and hand over anyway.
+# takes is inert. Whoever grants can only grant what they could read and hand over anyway.
 
 #: The most files one start may hand to its run.
 MAX_GRANTED_RUN_FILES = 20
