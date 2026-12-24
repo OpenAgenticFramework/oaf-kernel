@@ -495,6 +495,39 @@ def test_a_provider_route_carries_its_wire_protocol_and_a_connection_route_none(
     assert built.routes[0].protocol == "anthropic_messages"
 
 
+def test_a_provider_route_carries_its_provider_kind_and_a_connection_route_none() -> None:
+    """oaf-engines#74: which provider is behind a route reaches the box, so an engine can tell
+    OpenAI from OpenRouter on one protocol. Optional, so a spec built without it still validates."""
+    carried = BoxRoute(
+        route="r",
+        base_url="http://b.test/c/r",
+        provider_id=PROVIDER,
+        protocol="openai_chat",
+        provider_kind="openai",
+    )
+    assert carried.provider_kind == "openai"
+    assert (
+        BoxRoute(route="r", base_url="http://b.test/c/r", provider_id=PROVIDER).provider_kind
+        is None
+    )
+    with pytest.raises(ValidationError, match="only a provider route carries a provider kind"):
+        BoxRoute(
+            route="r",
+            base_url="http://b.test/c/r",
+            connection_id=CONNECTION,
+            provider_kind="openai",
+        )
+    with pytest.raises(ValidationError):
+        BoxRoute(
+            route="r",
+            base_url="http://b.test/c/r",
+            provider_id=PROVIDER,
+            provider_kind="carrier_pigeon",  # type: ignore[arg-type]
+        )
+    built = spec(routes=(carried,))
+    assert built.routes[0].provider_kind == "openai"
+
+
 def test_a_memory_binding_carries_its_own_id_and_no_other() -> None:
     assert MemoryBinding().kind == "none"
     assert MemoryBinding(kind="agent_thread", thread_id="thr_1").thread_id == "thr_1"

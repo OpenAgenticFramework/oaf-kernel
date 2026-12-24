@@ -528,6 +528,26 @@ class M04ProvidersSuite(ContractSuite):
         assert (await svc.get_provider_route(run, created.id)).injection == NoInjection()
         assert await harness.secret_reads(admin) == []
 
+    async def test_a_route_names_the_provider_kind_behind_it(
+        self,
+        harness: M04ProvidersHarness,
+        svc: ProvidersService,
+        admin: TenantContext,
+        run: TenantContext,
+    ) -> None:
+        """oaf-engines#74: two kinds on one protocol are told apart on the route, because their
+        requests differ (OpenAI's newer models refuse ``max_tokens``; Ollama takes it)."""
+        openai = await self._openai(svc, admin)
+        base = "http://ollama.lan:11434/v1"
+        await harness.allow_egress(base)
+        ollama = await svc.create_provider(
+            admin, ProviderCreate(kind="ollama", name="local", base_url=base)
+        )
+        a = await svc.get_provider_route(run, openai.id)
+        b = await svc.get_provider_route(run, ollama.id)
+        assert (a.protocol, a.kind) == ("openai_chat", "openai")
+        assert (b.protocol, b.kind) == ("openai_chat", "ollama")
+
     async def test_openai_compatible_needs_base_url(
         self, harness: M04ProvidersHarness, svc: ProvidersService, admin: TenantContext
     ) -> None:
@@ -1312,7 +1332,13 @@ class M04ProvidersSuite(ContractSuite):
         route = await svc.get_provider_route(run, created.id)
         assert route.provider_id == created.id and route.protocol == "openai_chat"
         assert route.base_url.startswith("https://")
-        assert set(route.model_dump()) == {"provider_id", "base_url", "protocol", "injection"}
+        assert set(route.model_dump()) == {
+            "provider_id",
+            "base_url",
+            "protocol",
+            "injection",
+            "kind",
+        }
         assert handle not in route.model_dump_json() and KEY not in route.model_dump_json()
 
     async def test_provider_secret_handle_only_for_m3(
