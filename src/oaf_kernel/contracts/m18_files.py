@@ -645,21 +645,25 @@ class IssueDownloadLink(_Model):
     file_id: str = Field(min_length=1)
 
 
-# --- a person's files handed to one run (oaf-box#16) ----------------------------------------------
+# --- files handed to one run by its start (oaf-box#16) --------------------------------------------
 #
 # A run reads its own run's files over the listener, and nothing else. A person who starts a run
 # with a file in its input (``{"$file": ...}``, a ``FileRef``) gives that run the file: M9 calls
 # ``grant_run_files`` under the starter's own credential before the run's row exists, and M18
 # admits it only for files that credential may read now, ``stored``. From then on ``get_file`` and
 # ``issue_download_link`` answer that run for those files as for its own. Nothing else changes:
-# the file keeps its owner and its expiry, no other run gains it, and the grant goes with the file.
+# the file keeps its owner and its expiry, only the run named gains it, and the grant goes with it.
 #
-# **Only a person's credential grants.** ``session`` and ``api_key``; never a ``run`` (a run's
-# files go down to a child by other rules), a ``job``, or a trigger's firing. So a webhook body or
-# an email that names a ``$file`` of the tenant gives its run nothing: no person checked it.
+# **A person's credential grants what the person may read; a run's grants what the run may read**
+# (oaf-orchestrator#40). M9 calls it under a ``run`` credential when that run starts a child whose
+# input names a file, so a workflow's agent step can read the file its workflow was started with.
+# A run cannot widen anything this way: it hands on only a file of its own, one of a child it waits
+# for, or one that was handed to it. Never a ``job`` or a trigger's firing, so a webhook body or an
+# email that names a ``$file`` of the tenant gives its run nothing, and that run cannot hand the
+# file down either: no person checked it. ``orchestrator`` is the only caller, so a box cannot ask.
 #
 # **The run is named by the request** because it does not exist yet. A grant for an id no run ever
-# takes is inert. A person can only grant what they could read and hand over anyway.
+# takes is inert. Whoever grants can only grant what they could read and hand over anyway.
 
 #: The most files one start may hand to its run.
 MAX_GRANTED_RUN_FILES = 20
@@ -798,8 +802,9 @@ class FilesInternalV1(Protocol):
     list over the run's threshold, carried as an ``ItemsRef`` (oaf-kernel#221).
     ``get_installation_object_for_run`` (oaf-kernel#185) reaches objects of packages the caller's
     run pins only, and ``store_file`` (oaf-kernel#213) is the email-intake job's, for files of
-    its own firing's trigger only. ``grant_run_files`` (oaf-box#16) is M9's, under a person's
-    credential, handing the files of a run's input to that run."""
+    its own firing's trigger only. ``grant_run_files`` (oaf-box#16) is M9's, under the
+    credential of the person or the run that starts a run, handing the files of the new run's
+    input to it."""
 
     @operation(
         callers=frozenset({"runner", "orchestrator"}),
@@ -887,7 +892,7 @@ class FilesInternalV1(Protocol):
 
     @operation(
         callers=frozenset({"orchestrator"}),
-        kinds=frozenset({"session", "api_key"}),
+        kinds=frozenset({"session", "api_key", "run"}),
         # Writes, but a repeat changes nothing (a grant is a set), so it needs no deduplication,
         # as ``create_run_file`` does not.
         mutating=False,
@@ -896,7 +901,8 @@ class FilesInternalV1(Protocol):
         returns_secret=False,
     )
     async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
-        """M9's start of a person's run (oaf-box#16): run ``run_id`` may read these files through
+        """M9's start of a run by a person (oaf-box#16) or of a child by its parent run
+        (oaf-orchestrator#40): run ``run_id`` may read these files through
         ``get_file`` and ``issue_download_link`` as its own. All or none: ``file.not_found`` for a
         file the caller may not read (another tenant's, one it cannot see, none at all),
         ``file.not_uploaded`` for a pending one, and then nothing is granted. Granting again is a

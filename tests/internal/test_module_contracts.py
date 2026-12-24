@@ -929,11 +929,11 @@ M18_EXPECTED: Expected = {
         False,
         36 * 1024 * 1024,
     ),
-    # oaf-box#16: M9's start of a person's run hands the files of its input to that run, under the
-    # person's own credential, so a run cannot grant itself anything.
+    # oaf-box#16, oaf-orchestrator#40: M9's start of a run hands the files of its input to it, under
+    # the credential of whoever starts it, a person or the parent run.
     "grant_run_files": (
         frozenset({"orchestrator"}),
-        frozenset({"session", "api_key"}),
+        frozenset({"session", "api_key", "run"}),
         False,
         ("file.not_found", "file.not_uploaded"),
         False,
