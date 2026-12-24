@@ -44,6 +44,13 @@ M07_CODES: tuple[tuple[str, int, str, str], ...] = (
         "The agent stopped without finishing the task.",
         "El agente se detuvo sin terminar la tarea.",
     ),
+    (  # amended 2026-12-23, oaf-engines#72
+        "engine.page_not_read",
+        422,
+        "The agent did not read the page it was given. "
+        "In its instructions, tell it to read the address.",
+        "El agente no leyó la página que recibió. En sus instrucciones, dile que lea la dirección.",
+    ),
     (
         "engine.limit_max_steps",
         422,
@@ -97,9 +104,9 @@ M07_CODES: tuple[tuple[str, int, str, str], ...] = (
 _IDS = [code for code, _, _, _ in M07_CODES]
 
 
-def test_the_table_has_the_thirteen_section_5_codes_once_each():
-    assert len(_IDS) == 13
-    assert len(set(_IDS)) == 13
+def test_the_table_has_the_fourteen_section_5_codes_once_each():
+    assert len(_IDS) == 14
+    assert len(set(_IDS)) == 14
 
 
 @pytest.mark.parametrize(("code", "status", "en", "es"), M07_CODES, ids=_IDS)

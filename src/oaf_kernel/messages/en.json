@@ -119,6 +119,7 @@
   "engine.llm_error": "The AI model returned an error.",
   "engine.not_found": "Unknown engine or engine version.",
   "engine.output_invalid": "The agent's answer did not match its output schema.",
+  "engine.page_not_read": "The agent did not read the page it was given. In its instructions, tell it to read the address.",
   "engine.provider_unsupported": "This engine cannot use that provider.",
   "engine.setting_unsupported": "This engine does not support that setting.",
   "expression.invalid": "The expression loops over a map, whose order is not fixed. Loop over a list instead.",
