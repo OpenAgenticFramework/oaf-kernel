@@ -724,6 +724,7 @@ class FakeProviders:
             base_url=base_url,
             protocol=provider.protocol,
             injection=_injection(provider.kind, provider.region),
+            kind=provider.kind,
         )
 
     async def get_provider_secret_handle(self, ctx: TenantContext, provider_id: str) -> str | None:

@@ -276,6 +276,12 @@ class ProviderRoute(_Model):
     injection: Annotated[
         HeaderInjection | SigV4Injection | NoInjection, Field(discriminator="kind")
     ]
+    #: Which provider is behind the route, not only the body shape it speaks. Two providers on one
+    #: protocol can still differ in what a request may carry: OpenAI's newer models refuse
+    #: ``max_tokens`` where OpenRouter takes it (oaf-engines#74). Optional so a route from an M04
+    #: that predates the field still validates; a reader that needs it and finds ``None`` keeps
+    #: the protocol's common behaviour.
+    kind: ProviderKind | None = None
 
 
 class UsageRecordIn(_Model):

@@ -63,7 +63,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     check_box_event_payload,
 )
 from oaf_kernel.errors import ApiError
-from oaf_kernel.providers import ModelInfo, ProviderProtocol
+from oaf_kernel.providers import ModelInfo, ProviderKind, ProviderProtocol
 
 __all__ = [
     "ALWAYS_ALLOWED_EVENTS",
@@ -330,6 +330,12 @@ class BoxRoute(BaseModel):
     #: host. Optional so a spec built before this field still validates; an engine that needs it
     #: and finds ``None`` reports ``engine.provider_unsupported`` rather than guessing.
     protocol: ProviderProtocol | None = None
+    #: Which provider is behind the route: M04's ``ProviderRoute.kind``, copied by M9 the same way
+    #: as ``protocol``. Providers that share a protocol still differ in what a request may carry
+    #: (OpenAI's newer models refuse ``max_tokens``; oaf-engines#74), and this is the one place an
+    #: engine can tell them apart. Not a secret. Optional for the same reason as ``protocol``; an
+    #: engine that finds ``None`` keeps the protocol's common behaviour.
+    provider_kind: ProviderKind | None = None
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
@@ -337,6 +343,8 @@ class BoxRoute(BaseModel):
             raise ValueError("a route reaches exactly one of provider_id and connection_id")
         if self.protocol is not None and self.provider_id is None:
             raise ValueError("only a provider route carries a protocol")
+        if self.provider_kind is not None and self.provider_id is None:
+            raise ValueError("only a provider route carries a provider kind")
         return self
 
 
