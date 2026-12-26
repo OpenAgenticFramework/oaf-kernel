@@ -160,7 +160,7 @@ async def test_without_a_retry_after_the_backoff_grows(
     adapter = adapter_for("openai_chat", f"{server.url}/c/con_test", SECRET)
     with pytest.raises(ApiError) as raised:
         await adapter.chat(minimal_request())
-    assert raised.value.code == "llm.provider_unavailable"
+    assert raised.value.code == "llm.provider_error"
     assert waits == [0.25, 0.5], "the backoff does not grow, or it waited after the last attempt"
     assert len(server.paths) == 3
 

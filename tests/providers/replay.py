@@ -41,14 +41,20 @@ from oaf_kernel.providers.types import (
 )
 from providers import eventstream
 
-#: The HTTP status each scripted failure is served as. 429 and 503 are the two the adapters must
-#: read as transient (ADR 0001 rule 6); 400 is the one they must not retry.
+#: The HTTP status each scripted failure is served as. 429, 408 and 503 are the ones the adapters
+#: must read as transient (ADR 0001 rule 6); 400 is the one they must not retry.
+#: ``llm.provider_unavailable`` has no status: it is no answer at all, so the server closes the
+#: connection (``NO_ANSWER``).
 ERROR_STATUS: dict[str, int] = {
     "llm.rate_limited": 429,
-    "llm.provider_unavailable": 503,
+    "llm.provider_timeout": 408,
+    "llm.provider_error": 503,
     "llm.capability_missing": 400,
 }
 
+
+#: In a script, and from ``ReplayServer._next``: read the request, then close without answering.
+NO_ANSWER = 0
 
 #: ``ERROR_STATUS`` read backwards: the neutral code whose refusal a status is, so a ``Refusal``
 #: can borrow that protocol's error shape. Built from the table rather than typed out again, so the
@@ -463,7 +469,8 @@ _BEDROCK_STOP: dict[StopReason, str] = {
 #: Bedrock names its failures in a header botocore reads before the body.
 _BEDROCK_ERROR_TYPE: dict[str, str] = {
     "llm.rate_limited": "ThrottlingException",
-    "llm.provider_unavailable": "ServiceUnavailableException",
+    "llm.provider_timeout": "ModelTimeoutException",
+    "llm.provider_error": "ServiceUnavailableException",
     "llm.capability_missing": "ValidationException",
 }
 
@@ -820,6 +827,8 @@ class ReplayServer:
             _, body, headers = self.encoder.error(code)
             return item.status, body, {**headers, **dict(item.headers)}
         if isinstance(item, ScriptedError):
+            if item.code == "llm.provider_unavailable":
+                return NO_ANSWER, b"", {}
             return self.encoder.error(item.code)
         kind = operation(path, body)
         if kind == "embed":
@@ -851,6 +860,9 @@ class ReplayServer:
                 length = int(self.headers.get("content-length") or 0)
                 raw = self.rfile.read(length) if length else b""
                 status, body, headers = server._next(self.path, raw.decode("utf-8", "replace"))
+                if status == NO_ANSWER:
+                    self.close_connection = True
+                    return
                 self.send_response(status)
                 for key, value in headers.items():
                     self.send_header(key, value)

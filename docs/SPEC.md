@@ -396,7 +396,7 @@ catalogue, the engine descriptor fixture `tests/fixtures/engines.test.json`, and
 | Internal headers | each ≤ 1,024 bytes, visible ASCII | `internal/identity.py` |
 | Migrations | `lock_timeout = 5s` per migration; advisory lock `hashtext('oaf-migrate:<module>')`, wait 300 s; drops leftover `oaf_dryrun_*` | ADR 0010 point 5 |
 | Stream guard | revocation re-check every 5 s | P2-0a, P1 Global Constraints |
-| Provider adapters | 3 attempts on transport errors and provider 429/5xx, then `llm.provider_unavailable` / `llm.rate_limited`; streams always request usage; one structured-output repair turn | P1-23, ADR 0001 points 4, 6 |
+| Provider adapters | 3 attempts on transport errors and provider 408/429/5xx, then `llm.provider_unavailable` (no answer), `llm.provider_timeout` (408), `llm.rate_limited` (429) or `llm.provider_error` (5xx), the last three with `details.provider_status`; streams always request usage; one structured-output repair turn | P1-23, ADR 0001 points 4, 6 |
 | Edit lock | lease 120 s, renew every 30 s | P3-0a |
 | MCP tool name | slug ≤ 48 chars + `_` + last 6 hex; `^[a-z][a-z0-9_]{0,63}$` | P3-0a |
 | Expressions | length 4,096; depth 32; cost 100,000; wall 100 ms; strings 1 MiB; lists 10,000; worker pool of 4 per process if P4-2a picks it | P4-2, P4 Gaps G3 |

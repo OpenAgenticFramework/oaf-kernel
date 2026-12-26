@@ -522,6 +522,25 @@ class M04LLMProviderSuite(ContractSuite):
         assert 1 <= p.max_retries < 10
         assert [c.model for c in chats(p)] == [MODEL] * (p.max_retries + 1)
 
+    @pytest.mark.parametrize(
+        ("code", "status"),
+        [
+            ("llm.provider_timeout", 504),
+            ("llm.provider_error", 502),
+            ("llm.provider_unavailable", 502),
+        ],
+    )
+    async def test_each_transient_failure_is_retried_and_keeps_its_code(
+        self, provider_with_script: ProviderFactory, code: Any, status: int
+    ) -> None:
+        p = provider_with_script([ScriptedError(code), resp("ok")])
+        assert (await p.chat(request())).message.parts == [TextPart(text="ok")]
+        p = provider_with_script([ScriptedError(code)] * 10)
+        with pytest.raises(ApiError) as e:
+            await p.chat(request())
+        assert (e.value.code, e.value.status) == (code, status)
+        assert len(chats(p)) == p.max_retries + 1
+
     async def test_never_calls_a_different_model(
         self, provider_with_script: ProviderFactory
     ) -> None:

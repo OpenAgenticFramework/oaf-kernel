@@ -55,7 +55,15 @@ from oaf_kernel.providers.types import (
 
 #: ADR 0001 rule 6: the transient failures an adapter retries, same call, same model, and nothing
 #: else. The status each one is raised with once the attempts run out.
-RETRY_STATUS: dict[str, int] = {"llm.rate_limited": 429, "llm.provider_unavailable": 502}
+#:
+#: The provider answered in three of them (429, 408 and 5xx). ``llm.provider_unavailable`` is the
+#: fourth: no answer from the provider at all.
+RETRY_STATUS: dict[str, int] = {
+    "llm.rate_limited": 429,
+    "llm.provider_timeout": 504,
+    "llm.provider_error": 502,
+    "llm.provider_unavailable": 502,
+}
 
 #: ADR 0001 rule 6 bounds the *count* of attempts. The three below bound the *time* those attempts
 #: may add, which the rule does not mention and this layer did not have: every retry loop here
@@ -272,7 +280,13 @@ class TransientProviderError(Exception):
     any SDK. ``code`` is the error raised when the attempts run out.
     """
 
-    def __init__(self, code: str, retry_after: float | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        retry_after: float | None = None,
+        *,
+        provider_status: int | None = None,
+    ) -> None:
         super().__init__(code)
         if code not in RETRY_STATUS:
             raise ValueError(f"{code!r} is not a retried code: {sorted(RETRY_STATUS)}")
@@ -290,15 +304,31 @@ class TransientProviderError(Exception):
         if retry_after is not None and not (math.isfinite(retry_after) and retry_after >= 0.0):
             retry_after = None
         self.retry_after = retry_after
+        #: The status the provider answered with, or ``None`` when it gave no answer.
+        self.provider_status = provider_status
+
+    def as_api_error(self) -> ApiError:
+        """The error raised when the attempts run out, with the provider's status when it gave
+        one."""
+        details = (
+            None if self.provider_status is None else {"provider_status": self.provider_status}
+        )
+        return ApiError(self.code, status=RETRY_STATUS[self.code], details=details)
 
 
 def transient_for_status(
-    status: int | None, retry_after: float | None = None
+    status: int | None, retry_after: float | None = None, body: object = None
 ) -> TransientProviderError | None:
-    """``llm.rate_limited`` for 429, ``llm.provider_unavailable`` for 5xx, else ``None``.
+    """The retried failure a status means, or ``None`` when it is not retried.
 
-    A 4xx that is not 429 is the caller's own request and is never retried: retrying it spends the
-    tenant's budget on a request that cannot start working.
+    ``llm.rate_limited`` for 429, ``llm.provider_timeout`` for 408, ``llm.provider_error`` for 5xx.
+    Any other 4xx is the caller's own request and is never retried: retrying it spends the tenant's
+    budget on a request that cannot start working.
+
+    ``body`` is the refusal's parsed error body when the SDK gives one. The broker answers 502 or
+    504 under its own code when the provider gave **it** no usable answer
+    (``broker.upstream_unreachable``), so a 5xx the broker made is ``llm.provider_unavailable`` and
+    carries no ``provider_status``: that number is not the provider's.
 
     ``retry_after`` is what the provider asked for, from ``response_retry_after``. **It has a
     default, and a default a caller can forget is normally how a fix gets silently opted out of.**
@@ -313,10 +343,17 @@ def transient_for_status(
     ``PROTOCOLS`` list, so an adapter that drops the value fails, and a fifth adapter is covered the
     day it is added rather than when somebody remembers this paragraph.
     """
+    if status is None:
+        return None
+    from_broker = broker_refusal(body) is not None
+    answered = None if from_broker else status
     if status == 429:
-        return TransientProviderError("llm.rate_limited", retry_after)
-    if status is not None and 500 <= status < 600:
-        return TransientProviderError("llm.provider_unavailable", retry_after)
+        return TransientProviderError("llm.rate_limited", retry_after, provider_status=answered)
+    if status == 408 and not from_broker:
+        return TransientProviderError("llm.provider_timeout", retry_after, provider_status=answered)
+    if 500 <= status < 600:
+        code = "llm.provider_unavailable" if from_broker else "llm.provider_error"
+        return TransientProviderError(code, retry_after, provider_status=answered)
     return None
 
 
@@ -335,34 +372,24 @@ _STATUS_CODE: dict[int, str] = {
     402: "provider.payment_required",
     403: "provider.key_rejected",
     404: "provider.not_found",
+    408: "llm.provider_timeout",
+    409: "provider.conflict",
+    413: "request.too_large",
     422: "request.validation",
     429: "llm.rate_limited",
 }
 
-#: **Still wrong, and deliberately not fixed here.** The fallback below still turns these into
-#: ``request.validation``, which says the caller sent a bad request:
-#:
-#:   * ``408`` -- the provider timed out. Far more ordinary than an exhausted account, and the
-#:     same trap with a commoner number.
-#:   * ``409`` -- a conflict at the provider.
-#:   * ``413`` -- our request was too large, which is about size, not validity.
-#:
-#: And everything ``>= 500`` becomes ``provider.unreachable``, which is disproved by the provider
-#: having ANSWERED: it sends an operator to check egress instead of a status page.
-#:
-#: Each needs a code the contracts declare, with messages in both languages and an entry in the
-#: contract suite's own table, and a retryable/terminal distinction a caller can act on --
-#: ``llm.rate_limited`` invites a retry and ``provider.payment_required`` must never be retried.
-#: That is a larger change than the blocker needed and it is filed rather than smuggled in here.
-#:
 #: The status to answer with for a mapped code, where it is not the old blanket 400.
 #:
-#: Only the two new entries are listed. The existing ones keep the status they have always
-#: answered with -- 404 already answered 400 rather than its contract's 404, and correcting that
-#: here would change an answer callers see for a reason unrelated to this fix.
+#: The codes not listed keep the status they have always answered with: 404 already answered 400
+#: rather than its contract's 404, and correcting that here would change an answer callers see for
+#: a reason unrelated to this table.
 _CODE_STATUS: dict[str, int] = {
     "provider.payment_required": 402,
     "llm.rate_limited": 429,
+    "llm.provider_timeout": 504,
+    "provider.conflict": 409,
+    "request.too_large": 413,
 }
 
 
@@ -485,7 +512,9 @@ def failure_for_status(
         return ApiError("provider.unreachable", status=502)
     code = _STATUS_CODE.get(status)
     if code is None:
-        code = "provider.unreachable" if status >= 500 else "request.validation"
+        # The provider answered, so this is never ``provider.unreachable``: that code sends an
+        # operator to check egress, and an answered 500 is for the provider's status page.
+        code = "llm.provider_error" if status >= 500 else "request.validation"
     answered = _CODE_STATUS.get(code, 400 if status < 500 else 502)
     details: dict[str, object] = {"provider_status": status}
     # The provider's own words, redacted (oaf-engines#93): a 400 said only ``request.validation``
@@ -655,7 +684,7 @@ class HttpLLMAdapter:
                     else response
                 )
             assert last is not None
-            raise ApiError(last.code, status=RETRY_STATUS[last.code])
+            raise last.as_api_error()
 
     async def stream_chat(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
         """A stream, retried only while it has produced nothing.
@@ -684,7 +713,7 @@ class HttpLLMAdapter:
                         yield event
                 except TransientProviderError as exc:
                     if started:
-                        raise ApiError(exc.code, status=RETRY_STATUS[exc.code]) from exc
+                        raise exc.as_api_error() from exc
                     self._record(
                         RecordedRequest(
                             "stream_chat", chat=sent, stream_usage=True, url=self._url()
@@ -716,7 +745,7 @@ class HttpLLMAdapter:
                     )
                 return
             assert last is not None
-            raise ApiError(last.code, status=RETRY_STATUS[last.code])
+            raise last.as_api_error()
 
     async def structured(self, req: ChatRequest, schema: JsonSchema) -> StructuredResponse:
         info = self._model(req.model)
@@ -761,7 +790,7 @@ class HttpLLMAdapter:
                 self._record_embed_attempt(req, before)
                 return response
             assert last is not None
-            raise ApiError(last.code, status=RETRY_STATUS[last.code])
+            raise last.as_api_error()
 
     def _record_embed_attempt(self, req: EmbedRequest, before: int) -> None:
         if len(self.requests) == before:

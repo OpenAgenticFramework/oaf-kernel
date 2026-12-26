@@ -15,7 +15,7 @@ import pytest
 from pydantic import SecretStr
 
 from oaf_kernel.errors import ApiError
-from oaf_kernel.providers import anthropic_messages, bedrock_converse, gemini, openai_chat
+from oaf_kernel.providers import _adapter, anthropic_messages, bedrock_converse, gemini, openai_chat
 from oaf_kernel.providers._adapter import failure_for_status
 from oaf_kernel.providers.fake import ScriptedError
 from oaf_kernel.providers.registry import adapter_for
@@ -30,7 +30,7 @@ from oaf_kernel.providers.types import (
 )
 from providers.conftest import PROTOCOLS, minimal_request
 from providers.harness import BEDROCK_CREDENTIAL
-from providers.replay import ReplayServer
+from providers.replay import NO_ANSWER, Refusal, ReplayServer
 
 SECRET = "sk_a_very_distinctive_secret_value"
 
@@ -78,10 +78,11 @@ async def test_a_refusal_raises_this_layers_error_and_not_the_sdks(
 
 
 def test_every_status_maps_to_a_catalogued_code() -> None:
-    """``failure_for_status`` never invents a code, and never says "unavailable" for a 4xx.
+    """``failure_for_status`` never invents a code, and says ``provider.unreachable`` only when
+    there was no answer.
 
-    A 4xx reported as ``provider.unreachable`` would send an operator looking at the network for a
-    request the provider read and refused.
+    An answer reported as ``provider.unreachable`` would send an operator looking at the network
+    when the provider was reached.
     """
     from oaf_kernel.errors import assert_known_code
 
@@ -98,20 +99,23 @@ def test_every_status_maps_to_a_catalogued_code() -> None:
         402: ("provider.payment_required", 402),
         403: ("provider.key_rejected", 400),
         404: ("provider.not_found", 400),
-        409: ("request.validation", 400),
+        408: ("llm.provider_timeout", 504),
+        409: ("provider.conflict", 409),
+        413: ("request.too_large", 413),
         418: ("request.validation", 400),
         422: ("request.validation", 400),
         429: ("llm.rate_limited", 429),
-        500: ("provider.unreachable", 502),
-        503: ("provider.unreachable", 502),
-        599: ("provider.unreachable", 502),
+        500: ("llm.provider_error", 502),
+        503: ("llm.provider_error", 502),
+        529: ("llm.provider_error", 502),
+        599: ("llm.provider_error", 502),
     }
     for status, (code, answered) in expected.items():
         error = failure_for_status(status)
         assert_known_code(error.code)
         assert error.code == code, (status, error.code)
         assert error.status == answered, (status, error.status)
-        if status is not None and 400 <= status < 500:
+        if status is not None:
             assert error.code != "provider.unreachable", status
 
 
@@ -151,7 +155,7 @@ def test_a_status_that_exists_is_carried_and_one_that_does_not_is_not_invented()
     nothing to carry -- and a test whose name claims every path must exercise the one that
     behaves differently, or the claim is the part that is wrong.
     """
-    for status in (400, 402, 404, 418, 422, 429, 500, 503):
+    for status in (400, 402, 404, 408, 409, 413, 418, 422, 429, 500, 503):
         assert failure_for_status(status).details == {"provider_status": status}, status
     # No status reached us, so none is reported -- not a zero, not a guess.
     assert failure_for_status(None).details == {}
@@ -165,6 +169,97 @@ def test_an_unmapped_4xx_still_does_not_claim_the_network_failed() -> None:
     assert error.code == "request.validation"
     assert error.status == 400
     assert error.details == {"provider_status": 418}
+
+
+# --- what an adapter raises for each status (oaf-kernel#12) -----------------------------------
+
+
+@pytest.fixture
+def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def at_once(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(_adapter, "sleep_for", at_once)
+
+
+async def _calls(protocol: str, operation: str, server: ReplayServer) -> ApiError:
+    adapter = adapter_for(protocol, f"{server.url}/c/con_test", credential(protocol))
+    with pytest.raises(ApiError) as raised:
+        if operation == "chat":
+            await adapter.chat(minimal_request())
+        else:
+            [event async for event in adapter.stream_chat(minimal_request())]
+    return raised.value
+
+
+@pytest.mark.parametrize("operation", ["chat", "stream_chat"])
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize(
+    ("status", "code", "answered", "attempts"),
+    [
+        (408, "llm.provider_timeout", 504, 3),
+        (409, "provider.conflict", 409, 1),
+        (413, "request.too_large", 413, 1),
+        (429, "llm.rate_limited", 429, 3),
+        (500, "llm.provider_error", 502, 3),
+        (529, "llm.provider_error", 502, 3),
+    ],
+)
+async def test_every_adapter_names_the_status_and_keeps_it(
+    protocol: str,
+    operation: str,
+    status: int,
+    code: str,
+    answered: int,
+    attempts: int,
+    no_wait: None,
+    replay_factory: list[ReplayServer],
+) -> None:
+    server = ReplayServer(protocol, [status] * 5)
+    replay_factory.append(server)
+    error = await _calls(protocol, operation, server)
+    assert (error.code, error.status) == (code, answered)
+    assert error.details["provider_status"] == status
+    assert len(server.paths) == attempts
+
+
+@pytest.mark.parametrize("operation", ["chat", "stream_chat"])
+@pytest.mark.parametrize("protocol", ["openai_chat", "anthropic_messages", "gemini"])
+async def test_no_answer_is_retried_and_reports_no_status(
+    protocol: str, operation: str, no_wait: None, replay_factory: list[ReplayServer]
+) -> None:
+    server = ReplayServer(protocol, [NO_ANSWER] * 5)
+    replay_factory.append(server)
+    error = await _calls(protocol, operation, server)
+    assert (error.code, error.status) == ("llm.provider_unavailable", 502)
+    assert error.details == {}
+    assert len(server.paths) == 3
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "code"),
+    [
+        ("ModelTimeoutException", 408, "llm.provider_timeout"),
+        ("ServiceUnavailableException", 503, "llm.provider_error"),
+        ("InternalServerException", 500, "llm.provider_error"),
+        ("ModelNotReadyException", 429, "llm.provider_error"),
+        ("ThrottlingException", 400, "llm.rate_limited"),
+    ],
+)
+async def test_bedrocks_named_errors_keep_their_status(
+    kind: str, status: int, code: str, no_wait: None, replay_factory: list[ReplayServer]
+) -> None:
+    refusal = Refusal(
+        status,
+        headers={"x-amzn-errortype": kind},
+        body=json.dumps({"__type": kind, "message": "m"}).encode(),
+    )
+    server = ReplayServer("bedrock_converse", [refusal] * 5)
+    replay_factory.append(server)
+    error = await _calls("bedrock_converse", "chat", server)
+    assert error.code == code
+    assert error.details == {"provider_status": status}
+    assert len(server.paths) == 3
 
 
 # --- the URL slot is per call, not per adapter -----------------------------------------------
@@ -283,7 +378,7 @@ async def test_titan_embeddings_do_not_resend_a_text_that_succeeded(
     script = [
         EmbedResponse(answered_model="t", vectors=[vector], input_tokens=2),
         EmbedResponse(answered_model="t", vectors=[vector], input_tokens=2),
-        ScriptedError("llm.provider_unavailable"),
+        ScriptedError("llm.provider_error"),
         EmbedResponse(answered_model="t", vectors=[vector], input_tokens=2),
     ]
     server = ReplayServer("bedrock_converse", script)
