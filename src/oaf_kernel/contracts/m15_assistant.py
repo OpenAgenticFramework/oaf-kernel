@@ -1105,9 +1105,10 @@ OPTIONAL_PACKAGE_TOOLS: frozenset[str] = frozenset({"recipes.find"})
 #:
 #: **One way the workflow half reaches further than the agent half, stated rather than implied.**
 #: On an agent, ``tools``, ``approval_off`` and ``safe_after_untrusted`` are not the assistant's to
-#: set. On a workflow they can be: a ``tool.call`` node's settings carry ``approval_off`` and
-#: ``safe_after_untrusted``, ``workflows.add_node`` and ``workflows.set_mapping`` write node
-#: settings, and ``workflows.remove_node`` can remove a ``human.approval`` node. None of that goes
+#: set. On a workflow they can be: a ``tool.call`` or ``output.webhook`` node's settings carry
+#: ``approval_off`` and ``safe_after_untrusted``, ``workflows.add_node`` and
+#: ``workflows.set_mapping`` write node settings, and ``workflows.remove_node`` can remove a
+#: ``human.approval`` node. None of that goes
 #: live without a person -- publication is bound to the approved revision, as above, and a test run
 #: is its own approval -- and with ``safe_after_untrusted`` left off none of it happens unasked
 #: after the run has read outside content. What remains is that a person approving a **test run**

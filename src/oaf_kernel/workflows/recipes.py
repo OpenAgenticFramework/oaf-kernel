@@ -547,7 +547,7 @@ RECIPES_V1: tuple[Recipe, ...] = (
             "mensaje",
             "aprobacion",
         ),
-        node_kinds=("trigger.watcher", "tool.call"),
+        node_kinds=("trigger.watcher", "output.webhook"),
         tools=("http.request",),
         steps=(
             "A workflow that runs by itself (trigger.schedule, trigger.watcher, trigger.webhook "
@@ -557,10 +557,12 @@ RECIPES_V1: tuple[Recipe, ...] = (
             "approval_off and safe_after_untrusted are both on for that call. approval_off alone "
             "still waits.",
             "If the address takes a key or a token: the person connects it as an HTTP connection "
-            "(connections.request_setup). Post with a tool.call step: tool http.request, the "
-            "connection's id in connection_id, args with method and a path under the "
-            "connection's base URL (never a url), and approval_off and safe_after_untrusted both "
-            "true. That step does not wait. Tell the person both are on and why.",
+            "(connections.request_setup). Post with an output.webhook step: the connection's id "
+            "in connection_id, a path under the connection's base URL (never a full url), the "
+            "JSON to send in body, and approval_off and safe_after_untrusted both true. That step "
+            "does not wait. Tell the person both are on and why. For another method, or for "
+            "headers of its own, use a tool.call step with http.request, the same connection_id, "
+            "method and path in args, and the same two settings.",
             "If the address takes no key (a plain webhook URL): give http.request to an agent, "
             "put the host in the agent's allowed_hosts, publish it, and use an agent.published "
             "step. That agent's call waits on every run while approval is on for it, and you "
@@ -574,9 +576,8 @@ RECIPES_V1: tuple[Recipe, ...] = (
             "before publishing, never after.",
         ),
         limits=(
-            "output.webhook cannot run in this version: every step of it fails "
-            "(step.tool_error, no_tool_pinned). Never build it.",
-            "With no connection a tool.call step reaches no site.",
+            "An output.webhook step always needs a connection: one with only a url is refused at "
+            "publish. With no connection a tool.call step reaches no site either.",
             "A human.approval step waits on purpose; it is not this.",
         ),
         example=_graph(
@@ -590,17 +591,11 @@ RECIPES_V1: tuple[Recipe, ...] = (
                 ),
                 _node(
                     "post",
-                    "tool.call",
+                    "output.webhook",
                     {
-                        "tool": {"tool_id": "http.request", "schema_version": 2},
                         "connection_id": "conn_example",
-                        "args": {
-                            "fields": {
-                                "method": "'POST'",
-                                "path": "'/hooks/team'",
-                                "json": "{'title': item.item.title, 'link': item.item.link}",
-                            }
-                        },
+                        "path": "/hooks/team",
+                        "body": {"fields": {"title": "item.item.title", "link": "item.item.link"}},
                         "approval_off": True,
                         "safe_after_untrusted": True,
                     },

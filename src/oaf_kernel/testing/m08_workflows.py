@@ -404,7 +404,7 @@ DEFAULT_SETTINGS: dict[str, dict[str, Any]] = {
     "tool.call": {"tool": {"tool_id": "http.request", "schema_version": 1}, "args": {"fields": {}}},
     "human.approval": {"subject": "Approve?", "deadline_s": 3600, "deadline_outcome": "reject"},
     "output.respond_webhook": {"status": 200},
-    "output.webhook": {"url": "https://example.com/hook"},
+    "output.webhook": {"connection_id": "conn_unset", "path": "/hook"},
 }
 
 
@@ -1363,6 +1363,63 @@ class M08WorkflowsSuite(ContractSuite):
         assert [p["node_id"] for p in problems] == ["call"]
         assert (await _refusal(_call("http.request", connection_id=http_kinded)))[0] is None
         assert (await _refusal(_call("http.request")))[0] is None
+
+    async def test_a_webhook_step_is_pinned_the_platforms_request_tool(
+        self, harness: M08Harness
+    ) -> None:
+        """oaf-api#17: ``output.webhook`` names no tool, so publish and the test freeze pin
+        ``http.request`` version 2 for it, and bind its connection."""
+        await harness.add_tool("http.request", 1)
+        await harness.add_tool("http.request", 2)
+        conn = await harness.add_connection(kind="http_bearer")
+        wf = await _created(
+            harness, _hook([node("output.webhook:out", connection_id=conn)], [("hook", "out")])
+        )
+        assert (await harness.start_test_run(wf, {})).error_code is None
+        out = await harness.publish(wf)
+        assert out.error_code is None and out.version is not None, out
+        frozen = await harness.workflows.get_frozen(await harness.caller(), out.version)
+        pin = frozen.tool_pins["out"]
+        assert (pin.tool_id, pin.schema_version) == ("http.request", 2)
+        assert frozen.bound_connections == [conn]
+
+    async def test_a_webhook_step_needs_an_http_connection_and_a_path_under_it(
+        self, harness: M08Harness
+    ) -> None:
+        """oaf-api#17: the step reaches a site only through its connection. A node saved when the
+        kind took a ``url`` loads and is refused at publish and at a test run, naming the setting;
+        so is one with no connection, with a full address as its path, or with a connection of
+        another kind. The last arm is the control: the same graph with nothing wrong publishes."""
+        await harness.add_tool("http.request", 2)
+        http_kinded = await harness.add_connection(kind="http_bearer")
+        mail_kinded = await harness.add_connection(kind="imap_smtp")
+        hook = NodeKindRef(slug="output.webhook", version=1)
+
+        async def _refusal(settings: dict[str, Any]) -> tuple[str | None, list[Any]]:
+            out = Node(
+                id="out", kind=hook, settings=settings, position=Position(x=0, y=0), mode="per_item"
+            )
+            wf = await _created(harness, _hook([out], [("hook", "out")]))
+            refused = await harness.publish(wf)
+            test = await harness.start_test_run(wf, {})
+            assert test.error_code == refused.error_code, (test.error_code, refused.error_code)
+            problems = [] if refused.details is None else list(refused.details.get("problems", []))
+            return refused.error_code, problems
+
+        for bad, said in (
+            ({"url": "https://example.com/hook"}, "connection_id"),
+            ({"url": "https://example.com/hook", "connection_id": http_kinded}, "url"),
+            ({"path": "/hook"}, "connection_id"),
+            ({"connection_id": http_kinded, "path": "https://example.com/hook"}, "path"),
+        ):
+            code, problems = await _refusal(bad)
+            assert code == "workflow.graph_invalid", bad
+            assert {p["node_id"] for p in problems} == {"out"}, bad
+            assert said in str([p["params"] for p in problems]), (bad, problems)
+        code, problems = await _refusal({"connection_id": mail_kinded, "path": "/hook"})
+        assert code == "workflow.graph_invalid"
+        assert [p["reason"] for p in problems] == ["connection_does_not_fit"]
+        assert (await _refusal({"connection_id": http_kinded, "path": "/hook"}))[0] is None
 
     async def test_publish_blocked_by_failing_test(self, harness: M08Harness) -> None:
         wf = await _created(harness, _hook())
