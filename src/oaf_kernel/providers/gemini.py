@@ -409,9 +409,10 @@ class GeminiAdapter(HttpLLMAdapter):
             return exc
         if isinstance(exc, genai_errors.APIError):
             status = getattr(exc, "code", None)
-            return transient_for_status(status, response_retry_after(exc)) or failure_for_status(
-                status, getattr(exc, "details", None), (self._credential.get_secret_value(),)
-            )
+            body = getattr(exc, "details", None)
+            return transient_for_status(
+                status, response_retry_after(exc), body
+            ) or failure_for_status(status, body, (self._credential.get_secret_value(),))
         wire = transport()
         if isinstance(exc, wire.TimeoutException | wire.TransportError):
             return TransientProviderError("llm.provider_unavailable")

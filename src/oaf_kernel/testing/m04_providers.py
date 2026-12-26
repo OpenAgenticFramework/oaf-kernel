@@ -101,6 +101,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "The provider needs payment on this account before it will answer.",
         "El proveedor necesita pago en esta cuenta antes de responder.",
     ),
+    "provider.conflict": (
+        "The provider refused the request because it conflicts with another one.",
+        "El proveedor rechazó la solicitud porque entra en conflicto con otra.",
+    ),
     "provider.unreachable": (
         "The provider could not be reached. Check its address and try again.",
         "No se pudo contactar al proveedor. Revisa su dirección e inténtalo de nuevo.",
@@ -124,6 +128,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "llm.provider_unavailable": (
         "The AI provider did not answer. Try again shortly.",
         "El proveedor de IA no respondió. Inténtalo de nuevo en un momento.",
+    ),
+    "llm.provider_error": (
+        "The AI provider had an error. Try again shortly.",
+        "El proveedor de IA tuvo un error. Inténtalo de nuevo en un momento.",
+    ),
+    "llm.provider_timeout": (
+        "The AI provider took too long. Try again shortly.",
+        "El proveedor de IA tardó demasiado. Inténtalo de nuevo en un momento.",
     ),
     "llm.rate_limited": (
         "The AI provider is limiting requests. Try again shortly.",

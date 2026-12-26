@@ -29,17 +29,29 @@ from oaf_kernel.providers.types import (
     replay_filter,
 )
 
-# The errors an adapter retries on the same model (provider 429 / 5xx, transport) and their status.
-RETRIED: dict[str, int] = {"llm.rate_limited": 429, "llm.provider_unavailable": 502}
+# The errors an adapter retries on the same model (provider 429 / 408 / 5xx, transport) and their
+# status.
+RETRIED: dict[str, int] = {
+    "llm.rate_limited": 429,
+    "llm.provider_timeout": 504,
+    "llm.provider_error": 502,
+    "llm.provider_unavailable": 502,
+}
 _STATUS: dict[str, int] = {**RETRIED, "llm.capability_missing": 400}
 
 
 @dataclass(frozen=True)
 class ScriptedError:
-    """One scripted failure. ``llm.rate_limited`` and ``llm.provider_unavailable`` use one attempt
-    each and are retried on the same model; ``llm.capability_missing`` is raised at once."""
+    """One scripted failure. The codes in ``RETRIED`` use one attempt each and are retried on the
+    same model; ``llm.capability_missing`` is raised at once."""
 
-    code: Literal["llm.rate_limited", "llm.provider_unavailable", "llm.capability_missing"]
+    code: Literal[
+        "llm.rate_limited",
+        "llm.provider_timeout",
+        "llm.provider_error",
+        "llm.provider_unavailable",
+        "llm.capability_missing",
+    ]
 
 
 ScriptItem = ChatResponse | Sequence[StreamEvent] | EmbedResponse | ScriptedError

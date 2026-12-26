@@ -35,7 +35,6 @@ from pydantic import SecretStr
 from oaf_kernel.errors import ApiError
 from oaf_kernel.providers._adapter import (
     RETRY_BUDGET,
-    RETRY_STATUS,
     SENT_URL,
     HttpLLMAdapter,
     RetryBudget,
@@ -94,11 +93,12 @@ _STOP: dict[str, StopReason] = {
 #: ``ThrottlingException`` is the same event as a 429 elsewhere, and ``transient_for_status`` alone
 #: would let it through as the caller's fault.
 _THROTTLE_CODES = frozenset({"ThrottlingException", "TooManyRequestsException"})
-_UNAVAILABLE_CODES = frozenset(
+#: Bedrock's other transient errors, each one an answer, whatever status it came with.
+_TIMEOUT_CODES = frozenset({"ModelTimeoutException"})
+_SERVER_ERROR_CODES = frozenset(
     {
         "ServiceUnavailableException",
         "InternalServerException",
-        "ModelTimeoutException",
         "ModelNotReadyException",
     }
 )
@@ -510,11 +510,14 @@ class BedrockConverseAdapter(HttpLLMAdapter):
             headers = cast("dict[str, Any]", metadata.get("HTTPHeaders") or {})
             value = headers.get("retry-after")
             retry_after = retry_after_seconds(value if isinstance(value, str) else None)
-            if code in _THROTTLE_CODES:
-                return TransientProviderError("llm.rate_limited", retry_after)
-            if code in _UNAVAILABLE_CODES:
-                return TransientProviderError("llm.provider_unavailable", retry_after)
             status = metadata.get("HTTPStatusCode")
+            for codes, named in (
+                (_THROTTLE_CODES, "llm.rate_limited"),
+                (_TIMEOUT_CODES, "llm.provider_timeout"),
+                (_SERVER_ERROR_CODES, "llm.provider_error"),
+            ):
+                if code in codes:
+                    return TransientProviderError(named, retry_after, provider_status=status)
             return transient_for_status(status, retry_after) or failure_for_status(status)
         if isinstance(
             exc,
@@ -635,7 +638,7 @@ class BedrockConverseAdapter(HttpLLMAdapter):
             self._record(RecordedRequest("embed", embed=req, url=self._url()))
             return payload
         assert last is not None
-        raise ApiError(last.code, status=RETRY_STATUS[last.code])
+        raise last.as_api_error()
 
     async def _invoke(self, model: str, body: dict[str, Any]) -> dict[str, Any]:
         response = await self.guard(

@@ -367,9 +367,10 @@ class OpenAIChatAdapter(HttpLLMAdapter):
             return exc
         if isinstance(exc, openai.APIStatusError):
             status = getattr(exc, "status_code", None)
-            return transient_for_status(status, response_retry_after(exc)) or failure_for_status(
-                status, getattr(exc, "body", None), (self._credential.get_secret_value(),)
-            )
+            body = getattr(exc, "body", None)
+            return transient_for_status(
+                status, response_retry_after(exc), body
+            ) or failure_for_status(status, body, (self._credential.get_secret_value(),))
         if isinstance(exc, openai.APIConnectionError | openai.APITimeoutError):
             return TransientProviderError("llm.provider_unavailable")
         return ApiError("platform.internal", status=500)

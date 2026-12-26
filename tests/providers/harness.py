@@ -111,6 +111,7 @@ def bedrock_forwarder(target: str, adapter: Any) -> Any:
     wire before this sees it.
     """
     from botocore.awsrequest import AWSResponse
+    from botocore.exceptions import EndpointConnectionError
 
     destination = httpx.URL(target)
 
@@ -122,13 +123,17 @@ def bedrock_forwarder(target: str, adapter: Any) -> Any:
         body = request.body
         if hasattr(body, "read"):
             body = body.read()
-        answer = httpx.request(
-            request.method,
-            str(url),
-            headers={k: v for k, v in dict(request.headers).items() if k.lower() != "host"},
-            content=body or b"",
-            timeout=TEST_TIMEOUT,
-        )
+        try:
+            answer = httpx.request(
+                request.method,
+                str(url),
+                headers={k: v for k, v in dict(request.headers).items() if k.lower() != "host"},
+                content=body or b"",
+                timeout=TEST_TIMEOUT,
+            )
+        except httpx.TransportError:
+            # What botocore's own transport raises when nothing answers.
+            raise EndpointConnectionError(endpoint_url=str(request.url)) from None
         return AWSResponse(
             str(request.url), answer.status_code, dict(answer.headers), _Raw(answer.content)
         )
