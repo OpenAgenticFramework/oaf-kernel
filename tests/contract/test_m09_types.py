@@ -215,7 +215,8 @@ def test_box_state_literals() -> None:
 
 
 def test_pending_action_has_every_section_1_column() -> None:
-    # Every column, plus ``tool_id``, which is the ledger entry's tool (oaf-orchestrator#76).
+    # Every column, plus ``tool_id`` and ``proposed_call``, which are the ledger entry's
+    # (oaf-orchestrator#76, OpenAgenticFramework#27).
     assert set(PendingAction.model_fields) == {
         "id",
         "kind",
@@ -241,6 +242,7 @@ def test_pending_action_has_every_section_1_column() -> None:
         "form_values",
         "answered_at",
         "tool_id",
+        "proposed_call",
     }
     assert set(get_args(PendingAction.model_fields["kind"].annotation)) == {
         "tool_approval",
@@ -1108,3 +1110,92 @@ def test_new_fields_are_left_out_of_a_dump_when_unset() -> None:
     full = m09.Run.model_validate({**_run_fields(), "denied_hosts": ("x.com",)})
     assert full.model_dump(mode="json")["denied_hosts"] == ["x.com"]
     assert "host_scope" not in PendingActionAnswer(decision="approve").model_dump(mode="json")
+
+
+# --- the call a tool_approval gates (OpenAgenticFramework#27) ---------------------------------
+
+
+def _approval(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = dict.fromkeys(m09.PendingAction.model_fields)
+    del base["proposed_call"]
+    return (
+        base
+        | {
+            "id": "pact_1",
+            "kind": "tool_approval",
+            "created_by_kind": "run",
+            "subject": "Approve tool.planted",
+            "description": "planted",
+            "status": "open",
+        }
+        | over
+    )
+
+
+def _pin(version: int = 1) -> m09.ToolPin:
+    return m09.ToolPin(
+        package=None,
+        package_version=None,
+        tool_id="tool.planted",
+        schema_version=version,
+        identity_digest=None,
+    )
+
+
+def test_an_action_with_no_call_is_written_as_an_older_reader_reads_it() -> None:
+    action = m09.PendingAction.model_validate(_approval())
+    assert set(action.model_dump(mode="json")) == set(_approval())
+    # The control: a call is written, so its absence above is the field being left out.
+    call = m09.approval_call(
+        _pin(), m09.ProposedCall(schema_version=1, input={"a": 1}), m09.args_digest({"a": 1})
+    )
+    with_call = action.model_copy(update={"proposed_call": call})
+    assert with_call.model_dump(mode="json")["proposed_call"]["arguments"] == '{"a":1}'
+    assert m09.PendingAction.model_validate_json(with_call.model_dump_json()) == with_call
+
+
+def test_the_call_shown_is_the_text_its_digest_is_of() -> None:
+    args = {"id": 1234567890123456789, "a": "caf\u00e9", "n": 1.0}
+    digest = m09.args_digest(args)
+    call = m09.approval_call(_pin(), m09.ProposedCall(schema_version=1, input=args), digest)
+    assert call is not None and not call.masked
+    assert call.arguments == '{"a":"caf\u00e9","id":1234567890123456789,"n":1.0}'
+    # Other arguments under the approved digest are refused by the type itself.
+    with pytest.raises(ValidationError, match="not the call"):
+        m09.ApprovalCall(
+            tool_id="tool.planted", schema_version=1, arguments='{"id":1}', args_digest=digest
+        )
+
+
+def test_a_call_that_is_not_the_one_approved_is_never_shown() -> None:
+    call = m09.ProposedCall(schema_version=1, input={"to": "a"})
+    digest = m09.args_digest({"to": "a"})
+    assert m09.approval_call(_pin(), call, digest) is not None  # the control
+    assert m09.approval_call(_pin(), call, m09.args_digest({"to": "b"})) is None
+    assert m09.approval_call(_pin(version=2), call, digest) is None
+
+
+@pytest.mark.parametrize("prefix", ["oafs", "oafk", "oafr", "oafd", "oafj", "oafa", "oafl"])
+def test_a_platform_credential_in_a_call_is_masked(prefix: str) -> None:
+    credential = f"{prefix}_ten_{'0' * 32}_{'a' * 64}"
+    args = {"headers": [f"Bearer {credential}"], credential: "x", "sha": "a" * 64}
+    call = m09.approval_call(
+        _pin(), m09.ProposedCall(schema_version=1, input=args), m09.args_digest(args)
+    )
+    assert call is not None and call.masked
+    assert call.arguments == '{"headers":["Bearer [secret]"],"[secret]":"x","sha":"%s"}' % (
+        "a" * 64
+    )
+
+
+def test_only_a_tool_approval_and_never_a_list_carries_a_call() -> None:
+    call = m09.approval_call(
+        _pin(), m09.ProposedCall(schema_version=1, input={}), m09.args_digest({})
+    )
+    gated = m09.PendingAction.model_validate(_approval(proposed_call=call))
+    with pytest.raises(ValidationError, match="only a tool_approval"):
+        m09.PendingAction.model_validate(_approval(kind="unknown_outcome", proposed_call=call))
+    with pytest.raises(ValidationError, match="listPendingActions"):
+        m09.ListPendingActionsResponse(items=[gated], next_cursor=None)
+    bare = m09.PendingAction.model_validate(_approval())
+    assert m09.ListPendingActionsResponse(items=[bare], next_cursor=None).items == [bare]

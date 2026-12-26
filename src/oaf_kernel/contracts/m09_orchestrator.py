@@ -55,6 +55,7 @@ from oaf_kernel.definitions import DefinitionVersionRef, ToolPin
 from oaf_kernel.events import EVENT_TYPE_PATTERN
 from oaf_kernel.internal.contract import DEFAULT_MAX_BODY_BYTES, contract, operation
 from oaf_kernel.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page, PageParams
+from oaf_kernel.redaction import REDACTED
 from oaf_kernel.run_events import EventCursor, RunEvent
 
 __all__ = [
@@ -112,6 +113,7 @@ __all__ = [
     "AnswerDecision",
     "AnswerPendingActionRequest",
     "AnswerPendingActionResponse",
+    "ApprovalCall",
     "AppendEventsRequest",
     "AppendEventsResponse",
     "AwaitTriggerResponseRequest",
@@ -256,6 +258,8 @@ __all__ = [
     "UpdateRunSettingsRequest",
     "UpdateRunSettingsResponse",
     "allowed_response_headers",
+    "approval_call",
+    "canonical_args",
     "to_definition_ref",
 ]
 
@@ -1177,6 +1181,13 @@ class EventBatch(BaseModel):
 # ---------------------------------------------------------------- operation ledger
 
 
+def canonical_args(args: Mapping[str, Any]) -> str:
+    """A call's arguments as canonical JSON: the exact text ``args_digest`` hashes."""
+    return json.dumps(
+        args, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+
+
 def args_digest(args: Mapping[str, Any]) -> str:
     """SHA-256 of a call's arguments as canonical JSON: the ``args_digest`` of an
     ``OperationIntent``.
@@ -1187,10 +1198,7 @@ def args_digest(args: Mapping[str, Any]) -> str:
     box's own use; the vector in ``tests/contract/test_m09_types.py`` pins the algorithm, so a drift
     in either copy fails a test rather than silently producing two different digests for one call.
     """
-    canonical = json.dumps(
-        args, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical_args(args).encode("utf-8")).hexdigest()
 
 
 class ProposedCall(BaseModel):
@@ -1902,6 +1910,61 @@ PENDING_ACTION_READ_OPERATION: str = "getPendingAction"
 STEP_ITEMS_ON_BEHALF_OF_OPERATION: str = "previewExpression"
 
 
+#: A platform credential as M1 writes one (its kind's prefix, the tenant, 64 hex digits). The box
+#: masks the credentials it holds in every event it sends; the stored call is kept exact, because
+#: it must hash to the approved digest, so the same values are masked when it is shown.
+_PLATFORM_CREDENTIAL = re.compile(r"oaf[a-z]_ten_[0-9a-f]{32}_[0-9a-f]{64}")
+
+
+class ApprovalCall(BaseModel):
+    """The call a ``tool_approval`` gates, as its approver reads it (OpenAgenticFramework#27).
+
+    ``arguments`` is canonical JSON **text**, the text ``args_digest`` is the SHA-256 of, and not
+    an object: a reader that parses JSON numbers as doubles would show a long id with its last
+    digits changed, and the approver would then approve a call other than the one they read. A
+    client that lays the arguments out field by field falls back to this text whenever its own
+    serialisation of what it parsed is not this text.
+
+    ``masked`` is true when a platform credential in the arguments was replaced by ``[secret]``.
+    Only then may ``arguments`` not hash to ``args_digest``.
+    """
+
+    model_config = _MODEL
+
+    tool_id: str
+    schema_version: int = Field(ge=1)
+    arguments: str
+    args_digest: str
+    masked: bool = False
+
+    @model_validator(mode="after")
+    def _the_call_shown_is_the_call_approved(self) -> Self:
+        actual = hashlib.sha256(self.arguments.encode("utf-8")).hexdigest()
+        if not self.masked and actual != self.args_digest:
+            raise ValueError(
+                "the arguments shown do not hash to args_digest, so they are not the call the "
+                "approval is for"
+            )
+        return self
+
+
+def approval_call(tool: ToolPin, call: ProposedCall, digest: str) -> ApprovalCall | None:
+    """``call`` as the approver of ``digest`` reads it, or ``None`` when it is not that call: a
+    call that does not hash to the approved digest, or names another schema version than the pin,
+    is never shown as the one being approved."""
+    if call.schema_version != tool.schema_version or args_digest(call.input) != digest:
+        return None
+    text = canonical_args(call.input)
+    shown = _PLATFORM_CREDENTIAL.sub(REDACTED, text)
+    return ApprovalCall(
+        tool_id=tool.tool_id,
+        schema_version=tool.schema_version,
+        arguments=shown,
+        args_digest=digest,
+        masked=shown != text,
+    )
+
+
 class PendingAction(BaseModel):
     """Every section 1 ``pending_actions`` column, under the same names, but the tenant, plus
     ``tool_id``.
@@ -1911,6 +1974,15 @@ class PendingAction(BaseModel):
     subject in its reader's language; ``subject`` stays the English sentence for clients that do
     not localize. None for every other kind. It defaults to None so a producer on an earlier
     kernel, which does not send it, still validates (an additive field, ADR 0021 point 8).
+
+    ``proposed_call`` (OpenAgenticFramework#27) is the call a ``tool_approval`` gates, read from
+    the same ledger entry while its approval is unused. The arguments are the run's *data*, so it
+    is served only by ``get_pending_action`` and an answer, and only to a ``session``, ``api_key``
+    or ``delegation``, which may read the same arguments in the run's events. It is None for an
+    ``approval_link`` (which may not read events), for a ``run``, in a list, for a summary-only
+    run (which stores no call), and when the stored call does not hash to the approved digest.
+    Left out when None, because this model forbids unknown fields and an older reader would
+    refuse it.
     """
 
     model_config = _MODEL
@@ -1939,6 +2011,13 @@ class PendingAction(BaseModel):
     form_values: dict[str, Any] | None
     answered_at: AwareDatetime | None
     tool_id: str | None = None  # tool_approval and unknown_outcome: the ledger entry's tool
+    proposed_call: ApprovalCall | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def _only_a_tool_approval_shows_a_call(self) -> Self:
+        if self.proposed_call is not None and self.kind != "tool_approval":
+            raise ValueError("only a tool_approval gates a proposed call")
+        return self
 
 
 class PendingActionFilter(BaseModel):
@@ -2847,7 +2926,20 @@ class ListPendingActionsRequest(BaseModel):
 
 
 class ListPendingActionsResponse(Page[PendingAction]):
+    """No row carries a ``proposed_call`` (OpenAgenticFramework#27): a list is the wrong place for
+    a run's data, as for ``ListRunOperationsResponse``. Read one with ``getPendingAction``."""
+
     model_config = _MODEL
+
+    @model_validator(mode="after")
+    def _withholds_the_call(self) -> Self:
+        for action in self.items:
+            if action.proposed_call is not None:
+                raise ValueError(
+                    f"listPendingActions carried a proposed_call (id={action.id!r}). "
+                    "Read one with getPendingAction instead."
+                )
+        return self
 
 
 class AnswerPendingActionRequest(BaseModel):
