@@ -622,6 +622,8 @@ PHASE_2_NAMES = {
     "test_ledger_rejects_stale_fencing",
     "test_write_act_after_untrusted_input_needs_approval",
     "test_one_approval_gate_creates_tool_approval_in_begin_operation",
+    "test_tool_approval_shows_its_approver_the_call_it_gates",
+    "test_tool_approval_shows_no_call_its_run_does_not_keep",
     "test_rejected_tool_approval_returns_rejected_decision",
     "test_run_cannot_create_tool_approval_or_unknown_outcome_directly",
     "test_pending_action_answered_once",
@@ -729,6 +731,8 @@ SECTION_7_NAMES: frozenset[str] = frozenset(
         "test_pending_action_deadline_applies_its_outcome",
         "test_queue_health_has_no_tenant_data",
         "test_read_tool_result_from_outside_sets_untrusted_input_seen",
+        "test_tool_approval_shows_its_approver_the_call_it_gates",
+        "test_tool_approval_shows_no_call_its_run_does_not_keep",
         "test_rejected_tool_approval_returns_rejected_decision",
         "test_retention_change_pushes_expiry_to_files",
         "test_run_cannot_create_tool_approval_or_unknown_outcome_directly",
@@ -804,7 +808,7 @@ SECTION_7_NAMES: frozenset[str] = frozenset(
         "test_a_file_output_retried_after_a_box_exit_stores_exactly_one_file",
     }
 )
-SECTION_7_COUNT = 130  # glue#507 and #629 add one each, #655 two, #671 three
+SECTION_7_COUNT = 132  # glue#507 and #629 add one each, #655 two, #671 three, #27 two
 
 # The step-row names ``M09StepRowsSuite`` writes (oaf-kernel#223), typed from the contract.
 STEP_ROWS_NAMES = {

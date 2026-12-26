@@ -207,6 +207,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     PENDING_ACTION_READ_OPERATION,
     STEP_ITEMS_ON_BEHALF_OF_OPERATION,
     AnsweredByKind,
+    ApprovalCall,
     AskHostResponse,
     BoxState,
     ConfirmedCall,
@@ -227,6 +228,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     PendingActionFilter,
     PendingActionKind,
     PendingActionStatus,
+    ProposedCall,
     QueueHealth,
     Run,
     RunEventIn,
@@ -250,6 +252,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     TriggerResponse,
     WebAccessMode,
     WebAccessSettings,
+    approval_call,
     check_box_event_payload,
     host_access_deadline,
     llm_call_started_names_a_pinned_model,
@@ -572,6 +575,8 @@ class _Action:
     # A ``tool_approval`` is bound to the intent it was shown for: that tool pin and those args.
     intent_tool: ToolPin | None = None
     intent_args: str | None = None
+    # The call itself, for the approver (OpenAgenticFramework#27); None in a summary-only run.
+    intent_call: ProposedCall | None = None
     # An approved ``unknown_outcome`` allows one retry; the ``begin_operation`` that turned it
     # into ``proceed`` spends it.
     spent: bool = False
@@ -1629,7 +1634,20 @@ class FakeOrchestrator:
         ]
         return found[-1] if found else None
 
-    def _action_view(self, action: _Action) -> PendingAction:
+    def _shown_call(self, action: _Action, ctx: TenantContext) -> ApprovalCall | None:
+        """The gated call, for a person's credential only, until the approval is used
+        (OpenAgenticFramework#27)."""
+        if (
+            ctx.credential not in _PERSON
+            or action.intent_call is None
+            or action.intent_tool is None
+            or action.intent_args is None
+            or (action.tenant, action.ledger_key) in self._ledger
+        ):
+            return None
+        return approval_call(action.intent_tool, action.intent_call, action.intent_args)
+
+    def _action_view(self, action: _Action, ctx: TenantContext | None = None) -> PendingAction:
         # The tool of a ledger kind: the intent a ``tool_approval`` was shown (its entry may not
         # exist yet here), else the entry ``ledger_key`` names (oaf-orchestrator#76).
         tool = action.intent_tool
@@ -1661,6 +1679,7 @@ class FakeOrchestrator:
             form_values=action.form_values,
             answered_at=action.answered_at,
             tool_id=None if tool is None else tool.tool_id,
+            proposed_call=None if ctx is None else self._shown_call(action, ctx),
         )
 
     def _emit_action_event(self, action: _Action, verb: str, by: Actor | None = None) -> None:
@@ -1702,6 +1721,7 @@ class FakeOrchestrator:
         deadline_outcome: DeadlineOutcome | None = None,
         intent_tool: ToolPin | None = None,
         intent_args: str | None = None,
+        intent_call: ProposedCall | None = None,
         host: str | None = None,
         wait: bool = True,
     ) -> _Action:
@@ -1727,6 +1747,7 @@ class FakeOrchestrator:
             deadline_outcome=deadline_outcome,
             intent_tool=intent_tool,
             intent_args=intent_args,
+            intent_call=intent_call,
             host=host,
         )
         self._actions[action.id] = action
@@ -2316,6 +2337,7 @@ class FakeOrchestrator:
                 ),
                 intent_tool=intent.tool,
                 intent_args=intent.args_digest,
+                intent_call=None if row.summary_only else intent.proposed_call,
             )
         if action.status == "open":
             return LedgerDecision(
@@ -2521,7 +2543,7 @@ class FakeOrchestrator:
             raise _error("auth.forbidden")
         if ctx.credential == "run" and action.run_id != ctx.actor.id:
             raise _error("auth.forbidden")
-        return self._action_view(action)
+        return self._action_view(action, ctx)
 
     async def list_pending_actions(
         self, ctx: TenantContext, filters: PendingActionFilter, page: PageParams
@@ -2613,7 +2635,7 @@ class FakeOrchestrator:
         action.form_values = answer.form_values
         action.answered_at = self.clock.now()
         self._settle_action(action)
-        return self._action_view(action)
+        return self._action_view(action, ctx)
 
     async def consume_approved_action(
         self, ctx: TenantContext, action_id: str, call: ConfirmedCall, content_hash: str

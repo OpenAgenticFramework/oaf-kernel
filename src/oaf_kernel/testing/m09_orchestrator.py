@@ -98,6 +98,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     PendingActionFilter,
     PendingActionKind,
     PendingActions,
+    ProposedCall,
     ResolvedSettings,
     RunEvent,
     RunEventIn,
@@ -118,6 +119,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     ToolPin,
     TriggeredRuns,
     TriggerLimits,
+    args_digest,
 )
 from oaf_kernel.contracts.m11_triggers import TriggerTarget
 from oaf_kernel.errors import ApiError, load_messages
@@ -2264,6 +2266,89 @@ class M09OrchestratorSuite(ContractSuite):
 
         assert proceeded.action == "proceed" and proceeded.key == decision.key
         assert (await harness.ledger.get_operation(resumed.ctx, decision.key)).state == "intended"
+
+    async def test_tool_approval_shows_its_approver_the_call_it_gates(
+        self, harness: M09Harness
+    ) -> None:
+        """OpenAgenticFramework#27: the call shown is the one the approval is bound to, and only
+        a credential that may read the run's events reads it."""
+        ctx = await harness.context("A", "session", "admin")
+        run, claim = await _claimed(harness)
+        tool = await harness.add_tool("tool.planted.send")
+        credential = f"oafr_ten_{'0' * 32}_{'a' * 64}"
+        # A number no double holds exactly: shown as sent, it keeps every digit.
+        args = {"to": "planted@example.com", "channel": 1234567890123456789, "auth": credential}
+        intent = _calling(run, tool, claim.fencing, args)
+
+        decision = await harness.ledger.begin_operation(claim.ctx, intent)
+
+        assert decision.action == "await_approval" and decision.pending_action_id is not None
+        action = await harness.pending.get_pending_action(ctx, decision.pending_action_id)
+        call = action.proposed_call
+        assert call is not None
+        assert (call.tool_id, call.schema_version) == (tool.tool_id, tool.schema_version)
+        assert call.args_digest == intent.args_digest
+        assert '"channel":1234567890123456789' in call.arguments
+        assert '"to":"planted@example.com"' in call.arguments
+        # A platform credential is masked, as it is in the run's events, and the call says so.
+        assert call.masked and credential not in call.arguments
+        assert '"auth":"[secret]"' in call.arguments
+
+        # Never in a list, nor through a chat or email link (which reads no event).
+        listed = await harness.pending.list_pending_actions(
+            ctx, PendingActionFilter(run_id=run), _page()
+        )
+        assert [(a.id, a.proposed_call) for a in listed.items] == [(action.id, None)]
+        link = await harness.approval_link(
+            action.id, await harness.context("A", "session", "builder")
+        )
+        through_link = await harness.pending.get_pending_action(link, action.id)
+        assert through_link.id == action.id and through_link.proposed_call is None
+        for shown in (through_link, *listed.items):
+            assert "planted@example.com" not in shown.model_dump_json()
+        # Nor does an event M9 writes about it carry an argument.
+        for event in await harness.events(run):
+            assert "planted@example.com" not in str(event.payload)
+
+        # Kept until the approval is used, then gone with the stored call.
+        approved = await harness.pending.answer_pending_action(
+            ctx, action.id, PendingActionAnswer(decision="approve")
+        )
+        assert approved.proposed_call == call
+        resumed = await harness.claim(run)
+        # Nor to the run itself, whose call it is: it asks ``getOperation``.
+        own = await harness.pending.get_pending_action(resumed.ctx, action.id)
+        assert own.proposed_call is None and "proposed_call" not in own.model_dump()
+        again = await harness.ledger.begin_operation(
+            resumed.ctx, _calling(run, tool, resumed.fencing, args)
+        )
+        assert again.action == "proceed"
+        used = await harness.pending.get_pending_action(ctx, action.id)
+        assert used.status == "approved" and used.proposed_call is None
+
+    async def test_tool_approval_shows_no_call_its_run_does_not_keep(
+        self, harness: M09Harness
+    ) -> None:
+        """OpenAgenticFramework#27: a summary-only run keeps no arguments, so its card has none;
+        nor has the card of an engine that sent no call. The control is the same call kept."""
+        ctx = await harness.context("A", "session", "admin")
+        tool = await harness.add_tool("tool.planted.send")
+        shown = []
+        for summary_only, sent in ((True, True), (False, False), (False, True)):
+            run = await harness.start_diagnostic(actions=[SLEEP], summary_only=summary_only)
+            claim = await harness.claim(run)
+            await harness.box_reports.report_box_state(
+                claim.ctx, run, claim.fencing, "started", None
+            )
+            intent = _calling(run, tool, claim.fencing, {"to": "planted@example.com"})
+            if not sent:
+                intent = intent.model_copy(update={"proposed_call": None})
+            decision = await harness.ledger.begin_operation(claim.ctx, intent)
+            assert decision.pending_action_id is not None
+            action = await harness.pending.get_pending_action(ctx, decision.pending_action_id)
+            assert action.tool_id == tool.tool_id
+            shown.append(action.proposed_call is not None)
+        assert shown == [False, False, True]
 
     async def test_rejected_tool_approval_returns_rejected_decision(
         self, harness: M09Harness
@@ -5057,6 +5142,19 @@ def _intent(
         tool=tool,
         fencing=fencing,
         args_digest=args,
+    )
+
+
+def _calling(run_id: str, tool: ToolPin, fencing: int, args: dict[str, Any]) -> OperationIntent:
+    """``_intent`` for a real call: its arguments and their own digest."""
+    return OperationIntent(
+        run_id=run_id,
+        step_id="step-1",
+        item_index=0,
+        tool=tool,
+        fencing=fencing,
+        args_digest=args_digest(args),
+        proposed_call=ProposedCall(schema_version=tool.schema_version, input=args),
     )
 
 
