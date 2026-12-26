@@ -6,10 +6,12 @@
 import pytest
 from jsonschema import Draft202012Validator
 
+from oaf_kernel.contracts.m05_tools import HTTP_PATH_TOOLS
 from oaf_kernel.contracts.m08_workflows import Node, NodeKindRef, Position
 from oaf_kernel.contracts.m11_triggers import WatcherSpec, WebhookSpec
 from oaf_kernel.workflows.node_kinds import (
     CATALOGUE_V1,
+    FIXED_TOOLS,
     NODE_KINDS_V1,
     NodeKindCatalogue,
     expression_settings,
@@ -198,14 +200,48 @@ def test_code_source_says_python_and_the_run_signature_per_mode() -> None:
     assert "import oaf" in text and "no network" in text.lower()
     assert "HTTP request" not in text  # there is no such kind; name kinds that exist
     assert "tool.call" in text and CATALOGUE_V1.get("tool.call", 1) is not None
-    # output.webhook cannot run in this version (OpenAgenticFramework#788, #789): never named.
-    assert "output.webhook" not in text
     assert "mode field" in text  # mode is the node's, not a setting
     assert "never item.title" in text
     assert "openpyxl, yaml (PyYAML), dateutil, pydantic and tzdata, nothing else" in text
     assert "not the string inside it" in text and "(no '/') and bytes" in text
     assert "mode" not in kind.settings_schema["properties"]
     assert "Python" in kind.settings_schema["description"]
+
+
+def test_a_webhook_step_takes_a_connection_and_a_path_never_a_url() -> None:
+    """oaf-api#17. The two approval settings are off unless they are set, as on ``tool.call``."""
+    kind = CATALOGUE_V1.get("output.webhook", 1)
+    assert kind is not None
+    good = {"connection_id": "conn_x", "path": "/in/{{item.id}}"}
+    assert settings_errors(kind, _node("output.webhook", **good)) == []
+    both = {"approval_off": True, "safe_after_untrusted": True}
+    assert settings_errors(kind, _node("output.webhook", **good, **both)) == []
+    allowed = "connection_id, path, body, approval_off, safe_after_untrusted"
+    # What a draft saved before the change holds.
+    old = _node("output.webhook", url="https://example.com/hook")
+    assert sorted(settings_errors(kind, old)) == [
+        "(settings): required property connection_id is missing",
+        "(settings): required property path is missing",
+        f"url: not allowed (allowed here: {allowed})",
+    ]
+    for path in ("https://example.com/hook", "hook", "", "{{item.url}}"):
+        assert settings_errors(kind, _node("output.webhook", connection_id="conn_x", path=path))
+    call = CATALOGUE_V1.get("tool.call", 1)
+    assert call is not None
+    for name in ("approval_off", "safe_after_untrusted"):
+        mine = kind.settings_schema["properties"][name]
+        assert mine == call.settings_schema["properties"][name]
+        assert mine == {"type": "boolean", "default": False}
+
+
+def test_the_fixed_tools_are_the_platforms_request_tool() -> None:
+    assert {k: (v.tool_id, v.schema_version) for k, v in FIXED_TOOLS.items()} == {
+        "output.webhook": ("http.request", 2)
+    }
+    assert {v.tool_id for v in FIXED_TOOLS.values()} <= HTTP_PATH_TOOLS
+    for slug in FIXED_TOOLS:
+        kind = CATALOGUE_V1.newest(slug)
+        assert kind is not None and "tool" not in kind.settings_schema["properties"]
 
 
 def test_code_source_example_is_python_the_runner_accepts() -> None:

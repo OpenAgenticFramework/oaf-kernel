@@ -67,6 +67,7 @@ from oaf_kernel.contracts.m01_identity import (
     serving_confirmed_read,
 )
 from oaf_kernel.contracts.m05_tools import (
+    PLATFORM_PUBLISHER,
     AssignmentTarget,
     ConnectionInfo,
     PinnedTool,
@@ -152,6 +153,7 @@ from oaf_kernel.undo import REVISION_KEY
 from oaf_kernel.workflows.graph import publish_refusal, validate
 from oaf_kernel.workflows.node_kinds import (
     CATALOGUE_V1,
+    FIXED_TOOLS,
     NodeKind,
     NodeKindCatalogue,
     expression_settings,
@@ -224,10 +226,16 @@ _ASSISTANT_OPERATIONS = frozenset(
 )
 #: Section 3: the lock operations take session and the assistant's run, not an API key.
 _LOCK_OPERATIONS = frozenset({"acquireWorkflowLock", "renewWorkflowLock", "releaseWorkflowLock"})
-#: The kinds whose settings name a tool to pin. ``output.webhook`` has no ``tool`` setting in the
-#: catalogue: its HTTP request tool is the platform's (phase 4 Task 5), so publish pins nothing
-#: for it (review round 1).
-_TOOL_KINDS = frozenset({"tool.call", "output.message"})
+#: The kinds whose node is pinned a tool: the one its settings name, or the platform's own
+#: (``FIXED_TOOLS``: ``output.webhook``, oaf-api#17).
+_TOOL_KINDS = frozenset({"tool.call", "output.message", *FIXED_TOOLS})
+
+
+def _is_platform_pin(pin: PinnedTool) -> bool:
+    """A built-in has no package; a packaged one is of the platform's publisher."""
+    return pin.package is None or pin.package.split("/", 1)[0] == PLATFORM_PUBLISHER
+
+
 _TRIGGER_KINDS: dict[str, Literal["webhook", "schedule", "watcher", "email"]] = {
     "trigger.webhook": "webhook",
     "trigger.schedule": "schedule",
@@ -1118,12 +1126,16 @@ class FakeWorkflows:
         for node in graph.nodes:
             if node.kind.slug in _TOOL_KINDS:
                 tool = node.settings.get("tool") or {}
+                fixed = FIXED_TOOLS.get(node.kind.slug)
                 try:
-                    ref = ToolRef(
+                    ref = fixed or ToolRef(
                         tool_id=str(tool.get("tool_id", "")),
                         schema_version=int(tool.get("schema_version", 0)),
                     )
-                    tool_pins[node.id] = (await self.tools.pin_tools(person, [ref]))[0]
+                    pin = (await self.tools.pin_tools(person, [ref]))[0]
+                    if fixed is not None and not _is_platform_pin(pin):
+                        raise _error("tool.version_not_found")
+                    tool_pins[node.id] = pin
                 except (ApiError, ValidationError, TypeError, ValueError):
                     if for_publish:
                         raise _error("tool.version_not_found", node_id=node.id) from None
@@ -1137,8 +1149,7 @@ class FakeWorkflows:
                 await self.tools.check_bindable_on_runner(person, sorted(connections), True)
         # 8b. the connection fits its tool (M08 amendment item 3, 2026-11-29). Not a
         # `graph.validate` rule: it needs the pinned descriptor and the connection's kind, both
-        # M05's. Only a `tool.call` or `output.message` node, so `output.webhook`'s connection is
-        # left alone (its tool stays null in this slice).
+        # M05's. Every node that is pinned a tool.
         if check_connections:
             await self._refuse_connections_that_do_not_fit(person, graph, tool_pins)
         # 9. allowed hosts
@@ -1170,8 +1181,8 @@ class FakeWorkflows:
         graph: WorkflowGraph,
         tool_pins: dict[str, PinnedTool],
     ) -> None:
-        """M08 *Amendments (2026-11-29, OpenAgenticFramework#671)* item 3: a ``tool.call`` or
-        ``output.message`` node's connection must fit its tool -- ``M05.connection_fits`` over the
+        """M08 *Amendments (2026-11-29, OpenAgenticFramework#671)* item 3: a tool
+        node's connection (``_TOOL_KINDS``) must fit its tool -- ``M05.connection_fits`` over the
         pinned descriptor and the connection's kind. A tool that declares a ``connection_kind``
         with no connection on the node is refused by the same rule, because no connection does not
         fit a tool that names a kind.

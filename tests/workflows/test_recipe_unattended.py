@@ -5,21 +5,21 @@
 
 On the assistant bench (task ``feed_keyword_alert``) the assistant built ``output.webhook`` as the
 ``read-a-feed`` recipe showed, and its test failed: ``output.webhook`` pins no tool, so every run
-of it fails ``no_tool_pinned`` (OpenAgenticFramework#789). It fell back to an agent with
+of it failed ``no_tool_pinned`` (OpenAgenticFramework#789). It fell back to an agent with
 ``http.request``, published, and every triggered run then stopped on a ``tool_approval`` nobody
 was there to give. Nothing had told it that a write/act call in an unattended run waits, nor what
 would stop it waiting.
 
-So: no recipe builds ``output.webhook``, the kind says it cannot run, and one recipe says how to
-post from an unattended workflow -- through a connection with a ``tool.call`` step whose approval
-settings are both on, which does not wait; or through an agent, which waits unless a person turns
-approval off on its tool, which the assistant must say before it asks to publish.
+Since oaf-api#17 the step runs, through an HTTP connection. So one recipe says how to post from an
+unattended workflow -- with an ``output.webhook`` step whose approval settings are both on, which
+does not wait; or, for an address that takes no key, through an agent, which waits unless a person
+turns approval off on its tool, which the assistant must say before it asks to publish.
 """
 
 import pytest
 
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
-from oaf_kernel.workflows.recipes import RECIPES_V1, recipe_problems, search_recipes
+from oaf_kernel.workflows.recipes import RECIPES_V1, Recipe, recipe_problems, search_recipes
 
 SLUG = "post-from-an-unattended-workflow"
 
@@ -36,31 +36,25 @@ def _recipe(slug: str):  # noqa: ANN202 - a test helper
     return next(r for r in RECIPES_V1 if r.slug == slug)
 
 
-def _kinds_of_example(slug: str) -> set[str]:
-    example = _recipe(slug).example
-    assert example is not None
-    return {n.kind.slug for n in example.nodes}
+def _kinds(recipe: Recipe) -> set[str]:
+    return set() if recipe.example is None else {n.kind.slug for n in recipe.example.nodes}
 
 
-def test_no_recipe_builds_or_names_output_webhook() -> None:
-    """``output.webhook`` cannot run in this version (OpenAgenticFramework#789)."""
+def test_only_this_recipe_builds_output_webhook() -> None:
     naming = [r.slug for r in RECIPES_V1 if "output.webhook" in r.node_kinds]
-    building = [
-        r.slug
-        for r in RECIPES_V1
-        if r.example is not None and any(n.kind.slug == "output.webhook" for n in r.example.nodes)
-    ]
-    steps = [r.slug for r in RECIPES_V1 if any("output.webhook to" in s for s in r.steps)]
-    assert (naming, building, steps) == ([], [], [])
+    building = [r.slug for r in RECIPES_V1 if "output.webhook" in _kinds(r)]
+    assert (naming, building) == ([SLUG], [SLUG])
 
 
-def test_the_webhook_kind_says_it_cannot_run_and_what_to_use_instead() -> None:
+def test_the_webhook_kind_says_what_it_needs_and_when_it_waits() -> None:
     kind = CATALOGUE_V1.newest("output.webhook")
     assert kind is not None
     said = kind.settings_schema.get("description")
     assert isinstance(said, str)
-    assert said.startswith("Cannot run in this version")
-    assert "no_tool_pinned" in said
+    assert "takes no full URL" in said and "HTTP connection" in said
+    assert "unless approval_off is true" in said
+    assert "unless safe_after_untrusted is true as well" in said
+    assert "Cannot run" not in said and "no_tool_pinned" not in said
     assert SLUG in said
 
 
@@ -73,20 +67,19 @@ def test_the_recipe_exists_passes_the_draft_check_and_names_http_request() -> No
 
 
 def test_its_example_posts_through_a_connection_with_both_approval_settings_on() -> None:
-    """The version that does not wait: a ``tool.call`` step through an HTTP connection, with
+    """The version that does not wait: an ``output.webhook`` step through an HTTP connection, with
     ``approval_off`` and ``safe_after_untrusted`` both true (a triggered run is untrusted, so
     ``approval_off`` alone still waits)."""
     example = _recipe(SLUG).example
     assert example is not None
     triggers = [n for n in example.nodes if n.kind.slug.startswith("trigger.")]
     assert [t.kind.slug for t in triggers] == ["trigger.watcher"]
-    (post,) = [n for n in example.nodes if n.kind.slug == "tool.call"]
-    assert post.settings["tool"]["tool_id"] == "http.request"
+    (post,) = [n for n in example.nodes if n.kind.slug == "output.webhook"]
     assert post.settings["connection_id"].startswith("conn_")
     assert post.settings["approval_off"] is True
     assert post.settings["safe_after_untrusted"] is True
-    assert "url" not in post.settings["args"]["fields"]
-    assert "path" in post.settings["args"]["fields"]
+    assert "url" not in post.settings
+    assert post.settings["path"].startswith("/")
 
 
 def test_its_steps_say_an_agent_waits_and_what_the_person_switches() -> None:
@@ -100,7 +93,7 @@ def test_its_steps_say_an_agent_waits_and_what_the_person_switches() -> None:
     assert "only a person can" in text
     assert "before you ask to publish" in text.lower()
     limits = " ".join(_recipe(SLUG).limits)
-    assert "output.webhook cannot run" in limits
+    assert "An output.webhook step always needs a connection" in limits
 
 
 @pytest.mark.parametrize("slug", ["read-a-feed", "run-on-a-schedule", "collect-several-sources"])

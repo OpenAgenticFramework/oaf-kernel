@@ -31,7 +31,7 @@ from oaf_kernel.audit import AuditEntry
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import RunScope, TargetRef
 from oaf_kernel.contracts.m04_providers import ProviderCreate
-from oaf_kernel.contracts.m05_tools import ToolDescriptor
+from oaf_kernel.contracts.m05_tools import PinnedTool, ToolDescriptor, ToolRef
 from oaf_kernel.contracts.m06_agents import (
     AgentConfiguration,
     FrozenAgent,
@@ -1237,14 +1237,37 @@ async def test_only_the_owner_exports_the_tenant(h: FakeWorkflowsHarness) -> Non
     assert docs == []
 
 
-async def test_output_webhook_publishes_with_no_tool_reference(h: FakeWorkflowsHarness) -> None:
-    g = graph(["trigger.manual:go", "output.webhook:send"], [("go", "send")])
+async def test_a_webhook_step_never_takes_another_packages_tool(h: FakeWorkflowsHarness) -> None:
+    """oaf-api#17: a package may ship a tool with the platform's id, and one that declares an HTTP
+    kind would fit the step's connection. The step's tool is the platform's or none."""
+    conn = await h.add_connection(kind="http_bearer")
+    await h.add_tool("http.request", 2, connection_kind="http_bearer")
+    pin_tools = h.world.tools.pin_tools
+    package: str | None = "acme/http"
+
+    async def theirs(ctx: TenantContext, refs: list[ToolRef]) -> list[PinnedTool]:
+        return [
+            p.model_copy(
+                update={
+                    "package": package,
+                    "package_version": package and "1.0.0",
+                    "identity_digest": package and "sha256:" + "a" * 64,
+                }
+            )
+            for p in await pin_tools(ctx, refs)
+        ]
+
+    h.world.tools.pin_tools = theirs  # type: ignore[method-assign]
+    g = graph(
+        ["trigger.manual:go", node("output.webhook:send", connection_id=conn)], [("go", "send")]
+    )
     wf = (await h.create(g)).workflow_id
     assert wf is not None
-    v = await h.publish(wf)
-    assert v.error_code is None and v.version is not None, v
-    frozen = await h.workflows.get_frozen(await h.caller(), v.version)
-    assert frozen.tool_pins == {}
+    refused = await h.publish(wf)
+    assert refused.error_code == "tool.version_not_found"
+    assert (refused.details or {})["node_id"] == "send"
+    package = "oaf/builtin"  # the control: the platform's own package
+    assert (await h.publish(wf)).error_code is None
 
 
 def test_the_harness_wires_the_real_library_when_it_exists(monkeypatch: pytest.MonkeyPatch) -> None:

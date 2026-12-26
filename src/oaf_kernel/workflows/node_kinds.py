@@ -29,11 +29,13 @@ from typing import Any, Literal
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from oaf_kernel.contracts.m05_tools import ToolRef
 from oaf_kernel.contracts.m08_workflows import MAX_MAPPING_FIELDS, Node, NodeKindRef, QuickAgent
 from oaf_kernel.contracts.m11_triggers import EmailSpec, ScheduleSpec, WatcherSpec, WebhookSpec
 
 __all__ = [
     "CATALOGUE_V1",
+    "FIXED_TOOLS",
     "NODE_KINDS_V1",
     "DeadlineOutcome",
     "Mode",
@@ -287,16 +289,20 @@ _WATCHER_TEXT = (
     "in one run. To collect several feeds or sources into one result (one file, one message), "
     "start from trigger.schedule and read every source in that run with an agent step instead."
 )
-#: ``output.webhook`` cannot run in this version (OpenAgenticFramework#788, #789): M08 pins no tool
-#: for it, so the box fails every step of it before any request. On the assistant bench it was built
-#: as the feed recipe showed, its test failed, and the fallback (an agent with ``http.request``)
-#: then waited for a person's approval on every unattended run. Kept in the catalogue, so a graph
-#: that holds one still loads, and said here so nobody builds a new one.
+#: ``output.webhook`` (oaf-api#17): its tool is the platform's (``FIXED_TOOLS``), so it sends only
+#: through an HTTP connection and only under that connection's base URL. A plain URL stays
+#: unsupported on purpose: it would open a way out of the box that no connection limits.
 _WEBHOOK_OUT_TEXT = (
-    "Cannot run in this version: every step of this kind fails (step.tool_error, reason "
-    "no_tool_pinned), with or without a connection. Never build one. To post to a web address "
-    "from a workflow, see the recipe post-from-an-unattended-workflow: a tool.call step with "
-    "http.request through an HTTP connection, or an agent step whose agent has http.request."
+    "Sends the body as a JSON POST to a path under the base URL of an HTTP connection "
+    "(connection_id, of kind http_api_key or http_bearer), and only where that connection allows "
+    "the request. It takes no full URL: the path starts with / and the site is the "
+    "connection's. It is a call that changes something, so it waits for a person's approval "
+    "unless approval_off is true, and in a run that read outside content (every run a schedule, "
+    "a feed, a webhook or an email starts) unless safe_after_untrusted is true as well. The "
+    "item gains webhook, the answer: status, headers, body and truncated. An answer such as 404 "
+    "or 500 does not fail the step; read item.webhook.status when it matters. For another "
+    "method or for headers of its own, use a tool.call step with http.request. See the recipe "
+    "post-from-an-unattended-workflow."
 )
 #: What a webhook trigger's run carries (OpenAgenticFramework#768). On the assistant bench
 #: "receive an order and answer its count and total" answered count 0, total 0: the order's
@@ -624,12 +630,18 @@ NODE_KINDS_V1: tuple[NodeKind, ...] = (
         _M,
         _M,
         _object(
-            {"url": {**_HOLED, "minLength": 1}, "connection_id": _ID, "body": _MAPPING},
-            ["url"],
+            {
+                "connection_id": _ID,
+                "path": {**_HOLED, "minLength": 1, "pattern": "^/"},
+                "body": _MAPPING,
+                "approval_off": {"type": "boolean", "default": False},
+                "safe_after_untrusted": {"type": "boolean", "default": False},
+            },
+            ["connection_id", "path"],
             description=_WEBHOOK_OUT_TEXT,
         ),
         either=True,
-        expressions=(("url", "holed"), ("body", "mapping")),
+        expressions=(("path", "holed"), ("body", "mapping")),
     ),
     _kind(
         "output.write_file",
@@ -751,6 +763,14 @@ def _with_output(kind: NodeKind) -> NodeKind:
 NODE_KINDS_V1 = tuple(_with_output(k) for k in NODE_KINDS_V1)
 
 CATALOGUE_V1 = NodeKindCatalogue(NODE_KINDS_V1)
+
+#: The kinds whose tool is the platform's choice, not a setting, and the tool version each one is
+#: pinned to (oaf-api#17). M08 pins it at publish and at the test freeze as it pins a ``tool``
+#: setting, and only from the platform's own package: another package's tool of the same id is
+#: never this one.
+FIXED_TOOLS: dict[str, ToolRef] = {
+    "output.webhook": ToolRef(tool_id="http.request", schema_version=2),
+}
 
 
 def _setting(settings: dict[str, Any], path: str) -> str | None:
