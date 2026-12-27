@@ -240,6 +240,8 @@ __all__ = [
     "StartRunResponse",
     "StartTriggeredRunRequest",
     "StartTriggeredRunResponse",
+    "STEP_CONNECTION_HEADER",
+    "STEP_CONNECTION_NAMED",
     "STEP_ROW_ENDED",
     "Step",
     "StepAssignment",
@@ -632,30 +634,32 @@ class StepRoute(BaseModel):
         return self
 
 
+#: What a box that reads ``StepAssignment.connection_id`` sends with ``getStepWork``, and its one
+#: value (M09 *Amendments (2026-12-26, OpenAgenticFramework#31)*). Not an ``OAF-`` name: the relay
+#: between the box and the API drops those.
+STEP_CONNECTION_HEADER = "Step-Connection"
+STEP_CONNECTION_NAMED = "named"
+
+
 class StepAssignment(BaseModel):
     """One box step: one activation of one node over its items (section 2 *Step work*).
 
+    ``connection_id`` is the connection the node's own settings name, or None for a node that names
+    none (M09 *Amendments (2026-12-26, OpenAgenticFramework#31)*). M9 reads it from the published
+    workflow's node, **never from the routes**: filled from them it could not disagree with them.
+    It has no default, so a producer states it for every step and a consumer refuses an assignment
+    without it. It is always in the dump, null included. A step may name a connection and carry no
+    route (a node with no tool pin, a connection with no broker route): it then reaches no address.
+
     ``routes`` (M09 *Amendments (2026-11-29, OpenAgenticFramework#671)* item 1) are the box routes
-    of **the node's own ``connection_id``** and no other, so a step that names one connection can
-    reach no other connection's address.
+    of ``connection_id`` and no other, so a step that names one connection can reach no other
+    connection's address. This model refuses any route of another connection, a set that agrees
+    with itself but not with ``connection_id`` included.
 
-    **That guarantee is M9's, and this model cannot check it.** The contract gives
-    ``StepAssignment`` exactly two new fields, ``tool`` and ``routes``, and no field naming the
-    node's connection -- so nothing here knows which connection the node chose. Only M9 holds both
-    the frozen node and the route specs, so **M9 is where the routes are bound to the node's own
-    connection** (``oaf-orchestrator``'s interpreter, as it builds the assignment). The validator
-    below therefore checks only what this model can see: that the routes belong to **one same**
-    connection, and that a step with no tool carries none. A route set belonging consistently to
-    some *other* connection validates here; see
-    ``test_the_model_cannot_see_whose_connection_the_routes_are``, which pins that boundary rather
-    than leaving the next reader to assume it is covered.
+    A box from before ``connection_id`` forbids the key. A box that reads it says so on its request
+    (``STEP_CONNECTION_HEADER``), and M9's door answers one that does not in the earlier form.
 
-    **It is left out of a dump when it is empty.** This model forbids an unknown key, so a box on a
-    kernel from before the field would refuse every assignment carrying ``"routes": []`` -- data
-    steps included, which have nothing to do with connections. Omitted when empty, only a step that
-    names a connection carries the key, and such a step fails on an older box today anyway
-    (``no_tool_pinned``). Rollout order therefore: this kernel, then oaf-box, then
-    oaf-orchestrator.
+    ``routes`` is left out of a dump when it is empty.
     """
 
     model_config = _MODEL
@@ -671,28 +675,23 @@ class StepAssignment(BaseModel):
     attempt: int = Field(ge=1)  # 1 for the first, +1 per retry
     timeout_s: int = Field(ge=1, le=MAX_STEP_TIMEOUT_S)
     item_reference_threshold_bytes: int = Field(ge=1)
+    #: The node's own connection; required, and None is "the node names none".
+    connection_id: str | None
     #: ``exclude_if``, so an empty list is left out of **both** dumps, JSON and Python, and the
     #: published serialization schema still describes the field. A whole-model serializer would
     #: drop the key too, but it also replaces that schema with a bare open object.
     routes: list[StepRoute] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
-    def _routes_are_one_connections_and_need_a_tool(self) -> Self:
-        """Internal consistency only: the routes belong to one same connection, and a node with no
-        tool pin has no connection to route to.
-
-        **It deliberately does not claim the connection is the node's.** This model carries no
-        field naming the node's connection, so that is unknowable here; M9 binds it (see the class
-        docstring). The message says *one same connection*, not *the node's*, because a guard whose
-        message overstates what it verified is worse than no guard -- the next reader stops
-        looking.
-        """
+    def _routes_are_the_nodes_connections_and_need_a_tool(self) -> Self:
+        """Every route is ``connection_id``'s. A node with no tool pin, or one that names no
+        connection, has nothing to route to."""
         if not self.routes:
             return self
         if self.tool is None:
             raise ValueError("only a step with a tool carries routes")
-        if len({route.connection_id for route in self.routes}) != 1:
-            raise ValueError("every route of a step names one same connection")
+        if any(route.connection_id != self.connection_id for route in self.routes):
+            raise ValueError("every route of a step is of the connection its node names")
         return self
 
 
