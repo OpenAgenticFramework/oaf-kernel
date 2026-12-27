@@ -130,6 +130,9 @@ These hold for every change in this repository. A change that cannot keep one of
   that share a section 7 name can disagree about whether it is written yet. A database- or
   process-level name goes in `REAL_ONLY`, keyed by suite. The only skip allowed on a fake is reason
   `real_only`; the `pytest11` plugin fails any other.
+  `tests/contract/test_section_7.py` holds every suite to its contract's whole list by exact count.
+  When a contract gains or loses a name, run `python3 -I scripts/section_7.py <contracts dir> --write`
+  and place the name in `tests/contract/section_7/accounts.yaml`.
 - **Fakes are predictable and in memory**, follow the contract's section 6, and use the real kernel
   function wherever one exists (`approval_required`, the test evaluator, the lock rule, the expression
   library, the verifier). A fake never invents behaviour the contract does not state.

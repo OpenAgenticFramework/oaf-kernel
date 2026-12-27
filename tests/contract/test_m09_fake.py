@@ -1677,6 +1677,38 @@ async def test_a_revoked_credential_still_answers_unauthenticated(
     assert raised.value.code == "auth.unauthenticated"
 
 
+async def test_a_credential_revoked_during_a_triggered_start_commits_nothing(
+    fake: FakeOrchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The race the commit check closes: the credential is live when the call starts and revoked
+    before the run is committed. Only the second read can see it."""
+    job = _bound_job(fake)
+    read = fake.identity.credential_is_live
+    answers: list[bool] = []
+
+    def live_once(ctx: TenantContext) -> bool:
+        answers.append(read(ctx))
+        fake.identity.revoke_credential(ctx)  # after the read, so the first answer is live
+        return answers[-1]
+
+    monkeypatch.setattr(fake.identity, "credential_is_live", live_once)
+    allocated = new_id("run")
+    with pytest.raises(ApiError) as raised:
+        await fake.start_triggered_run(
+            job,
+            "trg_planted",
+            "firing-3",
+            {},
+            TriggerLimits(),
+            allocated,
+            DIAGNOSTIC_TARGET,
+            None,
+        )
+    assert raised.value.code == "auth.unauthenticated"
+    assert answers == [True, False]
+    assert await fake.run_committed(allocated) is False
+
+
 async def test_a_run_reads_its_own_awaited_child_and_no_other_run(
     fake: FakeOrchestrator,
 ) -> None:

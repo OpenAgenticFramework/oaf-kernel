@@ -1,0 +1,33 @@
+name: Section 7 names
+
+# tests/contract/section_7/names.txt is a copy of the test names in the contracts, which are in the
+# OpenAgenticFramework repository. This fails when the copy differs from that repository's default
+# branch. It is not a required check: an amendment there must not stop an unrelated change here.
+# The daily run is what finds an amendment when nobody is changing this repository.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  section-7:
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    name: section-7
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: OpenAgenticFramework/OpenAgenticFramework
+          path: contracts
+          sparse-checkout: docs/architecture/contracts
+      - run: python3 -I scripts/section_7.py contracts/docs/architecture/contracts

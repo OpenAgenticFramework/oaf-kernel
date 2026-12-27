@@ -1,0 +1,580 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+#
+# Where each section 7 name this repository's suites do not hold is accounted for, per contract.
+# Read by tests/contract/test_section_7.py; the names come from names.txt beside this file.
+#
+#   count         how many names the contract's section 7 has.
+#   kernel_tests  tests of this repository outside the suites. Checked.
+#   other_suites  another contract's suite holds the name. Checked.
+#   elsewhere     a test of that name in another repository, as read on 2026-12-26. Not checked.
+#   retracted     the contract names it only to say it was withdrawn.
+#   owed          no test of that name in any repository, as read on 2026-12-26. The behaviour may
+#                 be tested under another name; nobody has looked, one by one. Not checked.
+#   beyond        suite tests section 7 does not name.
+#
+# A name a suite holds or defers is in none of these lists.
+M01:
+  count: 222
+  elsewhere:
+    oaf-api:
+    - test_auth_settings_writer_cannot_write_lifetimes_or_read_vault_tables
+    - test_complete_login_is_one_statement_and_burns_the_code_on_verifier_mismatch
+    - test_credential_hash_covers_the_whole_presented_value
+    - test_email_token_links_use_first_recorded_ui_origin_and_fragment
+    - test_email_token_single_use_under_concurrent_confirmation
+    - test_email_token_stored_as_sha256_and_never_the_value
+    - test_email_token_unknown_used_wrong_purpose_or_disabled_user_is_token_invalid_expired_is_token_expired
+    - test_enrolled_two_factor_wrong_password_is_invalid_credentials
+    - test_every_minted_credential_value_has_its_kind_prefix_and_row_tenant
+    - test_failed_login_audit_names_no_email_or_password
+    - test_installation_settings_audit_carries_no_secret
+    - test_invitation_accept_definers_executable_only_by_oaf_auth_and_owner_has_only_its_grants
+    - test_invitation_accept_leaves_another_tenants_invitation_and_rows_untouched
+    - test_invitation_accept_owner_holds_only_column_grants
+    - test_invited_signup_accepts_only_with_the_token_and_rechecks_expiry_at_confirmation
+    - test_kind_prefix_must_match_the_row_kind
+    - test_login_audit_failure_revokes_new_session_and_family
+    - test_login_chooses_newest_family_tenant_else_lowest_active_membership
+    - test_mail_idempotency_key_is_mail_email_token_id
+    - test_mint_session_refuses_null_family_auth_time_or_method
+    - test_my_profile_returns_one_row_for_session_and_none_for_other_kinds
+    - test_new_email_token_deletes_older_unused_tokens_of_the_same_purpose
+    - test_non_session_credential_refused_on_profile_and_memberships
+    - test_password_length_bounds_and_unknown_email_costs_one_hash
+    - test_password_reset_sent_to_unverified_account_and_does_not_verify_it
+    - test_profile_audit_records_field_names_only_and_commits_with_update
+    - test_profile_definers_touch_zero_rows_for_a_non_session_kind_or_a_null_subject
+    - test_profile_owner_has_no_password_hash_or_seed_access
+    - test_refresh_setup_service_and_broker_tokens_never_resolve_as_bearer
+    - test_reset_request_without_email_delivery_returns_and_sends_nothing
+    - test_resolver_cache_keyed_on_hash_and_tenant
+    - test_revoke_session_family_revokes_only_that_familys_sessions
+    - test_revoke_session_ignores_non_session_kind_and_refuses_malformed_hash
+    - test_session_deadlines_use_database_clock
+    - test_sign_in_options_methods_and_domain_rule_case_insensitive_after_last_at
+    - test_sign_in_provider_issuer_required_for_oidc_and_microsoft_refused_for_google
+    - test_sign_in_settings_writes_refused_for_non_operator_and_stale_second_factor
+    - test_sign_up_personal_tenant_name_trimmed_cut_to_200_and_user_language
+    - test_sign_up_state_active_only_when_key_created_else_setting_up_200
+    - test_sign_up_without_email_delivery_returns_no_link_and_stays_unverified
+    - test_signup_never_overwrites_an_existing_account_and_answers_202_always
+    - test_tenant_part_edited_or_malformed_is_unauthenticated_with_no_oracle
+    - test_update_current_user_audit_lists_changed_fields_and_never_the_email
+    - test_update_current_user_refuses_empty_body_null_and_unknown_member
+    - test_update_my_profile_role_can_write_only_name_language_theme
+    - test_update_my_profile_takes_user_from_subject_and_null_means_unchanged
+    - test_write_membership_events_still_refuses_a_membership_not_created_in_this_transaction
+    - test_write_sign_in_provider_refuses_unknown_provider_and_non_sign_in_provider_secret
+    - test_wrong_purpose_token_is_not_burned
+  owed:
+  - test_api_key_scope_rate_limit_empty_patch_refused
+  - test_api_key_shape_listing_order_and_name_bounds
+  - test_buyer_first_key_days_over_a_year_is_refused
+  - test_consume_setup_token_executable_by_oaf_app_and_oaf_setup_writer_only
+  - test_create_first_admin_rows_concurrent_calls_create_one_admin_and_checks_first_run_token_without_consuming_it
+  - test_create_first_admin_rows_refused_once_any_user_exists_and_normalises_email_and_language
+  - test_create_password_reset_link_refuses_a_higher_target_role
+  - test_current_credential_person_is_the_session_user_or_the_keys_member_creator
+  - test_current_credential_person_takes_no_argument_and_reads_only_the_credential_in_scope
+  - test_current_session_second_factor_at_null_for_other_kinds_dead_credentials_and_non_operators
+  - test_enrolled_two_factor_redirect_login_is_unavailable_with_no_session_or_attempt
+  - test_enrolled_two_factor_user_password_login_is_unavailable_with_no_session_or_attempt
+  - test_invitation_acceptance_does_not_verify_email
+  - test_key_revoker_holds_only_column_grants
+  - test_mint_api_key_expiry_must_be_future_and_at_most_one_year
+  - test_mint_api_key_null_expiry_raises_22023_and_api_keys_expires_at_matches_credential
+  - test_operator_gate_fails_closed_without_recent_second_factor
+  - test_refresh_copies_second_factor_time_and_method_forward_unchanged
+  - test_refused_auth_settings_change_leaves_all_three_unchanged
+  - test_reset_operator_rows_consumes_recovery_token_and_refuses_first_run_token_and_unknown_email
+  - test_reset_operator_rows_deletes_only_the_matched_operators_two_factor_row
+  - test_reset_operator_rows_refused_without_operator_and_clears_password_two_factor_and_sessions
+  - test_revoke_api_key_definer_refuses_non_admin_session_and_api_key
+  - test_revoke_api_key_revokes_credential_and_row_together_under_tenant_policy
+  - test_revoke_api_key_same_404_for_unknown_revoked_and_other_tenant_key
+  - test_revoked_api_key_patch_delete_not_found
+  - test_rotate_api_key_keeps_original_lifetime_from_expires_at_minus_created_at
+  - test_rotation_successor_inherits_created_by_and_self_rotating
+  - test_second_factor_columns_both_null_or_both_set
+  - test_setup_rows_refuse_without_valid_setup_token
+  - test_setup_writer_role_is_not_bypassrls_and_owns_only_a131_and_a132
+  - test_signup_policy_domains_lowercase_bare_and_open_empty_means_all
+  - test_write_signup_policy_null_unknown_and_empty_domains_raise_22023
+  beyond:
+  - test_reset_link_refused_for_member_of_another_tenant
+  - test_reset_link_refused_for_operator_or_two_factor_user
+  - test_reset_link_requires_strictly_lower_role
+M02:
+  count: 63
+  other_suites:
+  - test_email_verification_reports_setting_up_until_key_exists
+  - test_enqueue_signup_key_job_only_for_current_transaction_signup_or_restore_row
+  - test_oaf_auth_has_no_grant_on_any_m03_function
+  - test_signup_key_created_by_job_when_oaf_auth_dies_after_commit
+  - test_signup_key_created_once_after_commit_and_retry_is_idempotent
+  elsewhere:
+    oaf-api:
+    - test_my_workspaces_states_ordering_and_no_tenant_id
+  beyond:
+  - test_identity_refusal_decide
+  - test_identity_refusal_delete_buyer_tenant
+  - test_identity_refusal_end_installation_access
+  - test_identity_refusal_get_export
+  - test_identity_refusal_issue_delegation_token
+  - test_identity_refusal_issue_install_delegation
+  - test_identity_refusal_reactivate_buyer
+  - test_identity_refusal_request
+  - test_identity_refusal_revoke
+  - test_identity_refusal_suspend_buyer
+M03:
+  count: 111
+  elsewhere:
+    oaf-api:
+    - test_activate_master_key_moves_vault_state_for_update_and_writes_both_events
+    - test_begin_installation_key_rotation_refused_while_secrets_remain_on_an_older_version
+    - test_confirm_master_key_backup_operator_only_event_written_once
+    - test_create_initial_master_key_admits_only_operator_or_valid_setup_token
+    - test_create_initial_master_key_refused_unless_vault_empty_and_concurrent_calls_create_one
+    - test_destroy_retired_master_key_definer_rechecks_every_part_under_lock
+    - test_installation_definer_owner_has_only_its_listed_grants
+    - test_installation_reencrypt_batch_only_for_vault_service
+    - test_is_sign_in_provider_secret_executable_only_by_auth_settings_writer_and_returns_only_a_boolean
+    - test_master_key_status_returns_no_key_material_and_refuses_unlisted_callers
+    - test_master_rewrap_batch_only_for_vault_service_and_only_rows_off_the_active_key
+    - test_pending_signup_key_count_returns_a_count_only
+    - test_reencrypt_installation_secret_refused_unless_new_version_is_active
+    - test_register_master_key_refused_mid_rotation_and_for_vault_service_before_due
+    - test_rewrap_installation_key_only_for_rows_still_on_the_old_key
+    - test_rewrap_tenant_key_crosses_the_wall_only_for_rows_still_on_the_old_key
+    - test_rotation_counts_return_counts_only
+  owed:
+  - test_installation_definer_refusals_carry_no_key_material
+  - test_installation_events_written_only_by_the_definers_with_null_tenant
+  beyond:
+  - test_a_removal_after_first_use_is_recorded_lets_that_request_finish
+  - test_a_removal_before_first_use_is_recorded_drops_the_value
+  - test_a_removal_while_the_value_is_read_drops_the_value
+  - test_an_unassigned_secret_is_refused_as_m05_refuses_it_and_never_read
+  - test_an_unbound_connection_is_not_bound_before_its_assignment_is_asked
+  - test_an_unrestricted_connection_is_released_as_before
+  - test_any_other_first_use_failure_is_unavailable_and_releases_nothing
+  - test_broker_reads_mcp_secret_only_for_servers_its_run_pins
+  - test_first_use_is_recorded_on_the_instance_the_second_check_found
+  - test_watcher_job_secret_of_another_connection_or_tenant_is_refused
+  - test_watcher_job_uses_its_connections_secret
+  - test_watcher_secret_admits_only_a_job_credential
+  - test_watcher_secret_follows_a_rotation_mid_poll
+  - test_watcher_secret_needs_a_watcher_poll_binding
+  - test_watcher_secret_of_a_deleted_connection_is_refused_mid_poll
+M04:
+  count: 76
+  owed:
+  - test_aws_access_key_only_for_bedrock
+  - test_base_url_scheme_and_length_validated
+  - test_bedrock_kind_refused_until_phase_2
+  - test_concurrent_record_usage_emits_limit_event_once
+  - test_create_provider_deletes_secret_when_row_insert_fails
+  - test_create_provider_with_rejected_key_stores_failing_and_unreachable_creates_nothing
+  - test_delete_provider_marks_deleting_and_a_crash_is_finished_by_the_next_delete_or_list
+  - test_error_call_costed_only_when_provider_returned_usage
+  - test_estimated_cost_subtracts_cached_tokens_and_unknown_makes_unpriced
+  - test_key_required_except_ollama_and_key_to_ollama_refused
+  - test_key_test_maps_401_and_403_to_key_rejected_and_other_failures_to_unreachable
+  - test_key_test_requests_use_proxy_fetch_with_secret_only_in_injected_headers
+  - test_key_test_to_private_or_internal_address_answers_unreachable_and_creates_nothing
+  - test_listed_capabilities_win_over_table
+  - test_model_table_json_matches_schema
+  - test_provider_key_secret_has_purpose_provider_key_and_bound_ref_and_is_unreachable_from_secret_routes
+  - test_provider_purge_tenant_rows_counts_rows_before_and_after
+  - test_refresh_keeps_vanished_model_30_days_stale
+  - test_region_is_its_own_column_and_bedrock_only
+  - test_replace_key_retests
+  - test_set_defaults_validates_fallback_cap_duplicates_and_tools
+  - test_update_provider_and_replace_key_test_new_value_first_and_failure_changes_nothing
+  - test_update_provider_new_base_url_retests_and_failure_leaves_row_unchanged
+  - test_upstream_defaults_ship_in_model_table
+  beyond:
+  - test_a_name_that_does_not_resolve_is_unreachable_and_creates_nothing
+  - test_a_refused_and_an_unreachable_key_test_are_one_answer_and_create_nothing
+  - test_a_route_names_the_provider_kind_behind_it
+  - test_allowlist_matches_host_and_port
+  - test_each_transient_failure_is_retried_and_keeps_its_code
+  - test_embedding_default_must_embed
+  - test_key_test_address_spellings_all_refused
+  - test_key_test_to_private_or_internal_address_refused
+  - test_list_models_carries_the_providers_name_and_status
+  - test_list_models_carries_the_reference_row_with_cheaper_than
+  - test_list_models_cheaper_than_an_unpriced_or_unlisted_reference_says_so
+  - test_list_models_cheaper_than_leaves_out_failing_providers_and_embeddings_models
+  - test_list_models_cheaper_than_needs_neither_rate_higher_and_one_lower
+  - test_list_models_default_order_is_unchanged_by_this_amendment
+  - test_list_models_empty_because_names_the_first_reason_that_holds
+  - test_list_models_filters_by_provider_and_refuses_another_tenants_provider
+  - test_list_models_model_name_is_exact
+  - test_list_models_price_order_pages_without_repeating_or_dropping_a_row
+  - test_list_models_q_matches_any_word_and_never_ranks
+  - test_replace_key_tests_the_new_key_first
+  - test_soft_limit_month_limit_is_fresh_after_a_month_rollover
+  - test_test_provider_and_refresh_refuse_internal_address
+  - test_update_to_internal_address_refused_and_row_unchanged
+M05:
+  count: 127
+  elsewhere:
+    oaf-api:
+    - test_imap_smtp_cannot_enter_the_box_and_is_bindable_on_a_remote_runner
+    - test_imap_smtp_route_specs_answer_both_mail_templates_brokered
+    oaf-box:
+    - test_http_request_json_body_sets_content_type_and_refuses_both_body_and_json
+    - test_http_request_never_follows_a_redirect
+    - test_web_fetch_follows_a_redirect_to_an_allowed_host_through_its_own_route
+    - test_web_fetch_refuses_a_redirect_to_a_host_not_allowed_and_never_contacts_it
+    - test_web_tool_results_are_untrusted_success_or_error
+    - test_web_tools_refuse_a_host_not_in_allowed_hosts_naming_the_host
+    - test_web_tools_refuse_an_ip_literal_before_any_request
+    - test_web_tools_stop_at_their_size_and_time_caps
+  owed:
+  - test_imap_smtp_mail_endpoint_refuses_a_port_or_host_outside_the_admitted_pairs
+  beyond:
+  - test_a_connections_assignments_are_listed_only_for_who_may_read_it
+  - test_a_listing_leaves_out_the_targets_the_caller_may_not_read
+  - test_a_targets_connections_are_listed_only_for_who_may_read_the_target
+  - test_a_targets_listing_leaves_out_the_connections_the_caller_may_not_read
+  - test_failing_tool_returns_error_result_not_raise
+  - test_runner_mcp_route_admits_only_a_run_credential
+  - test_runner_mcp_route_injects_only_for_a_host_in_secret_hosts
+  - test_runner_mcp_route_of_a_pinned_server_is_its_registered_endpoint
+  - test_runner_mcp_server_not_pinned_by_its_run_is_not_found
+  - test_runner_mcp_server_of_another_tenant_is_not_found
+  - test_runner_package_mounts_admit_only_a_run_credential
+  - test_runner_package_mounts_of_its_run_pins_carry_certificates
+  - test_runner_package_not_pinned_by_its_run_is_not_found
+  - test_runner_package_pinned_in_another_tenant_is_not_found
+  - test_runner_package_pinned_under_another_digest_is_not_found
+  - test_runner_trust_policy_takes_no_credential
+  - test_the_lists_admit_a_session_and_an_api_key_only
+  - test_watcher_connection_admits_only_a_job_credential
+  - test_watcher_connection_needs_a_watcher_poll_binding
+  - test_watcher_job_connection_of_another_watcher_or_tenant_is_refused
+  - test_watcher_job_reads_its_own_connection
+M06:
+  count: 76
+  retracted:
+  - test_knowledge_source_cannot_be_removed_from_a_published_agent
+  - test_published_agent_is_read_only
+  owed:
+  - test_publish_admits_a_write_act_tool_with_approval_on
+  beyond:
+  - test_a_person_reads_the_draft_with_no_confirmation
+  - test_another_tenants_thread_is_not_found
+  - test_another_users_thread_is_not_found_admin_included
+  - test_api_key_thread_belongs_to_the_keys_creator
+  - test_append_turns_is_idempotent_per_run
+  - test_concurrent_appends_keep_each_runs_pair_contiguous
+  - test_confirmation_read_admitted_on_the_target_the_change_confirms
+  - test_confirmation_read_refused_on_a_target_the_change_does_not_confirm
+  - test_confirmation_read_refused_without_the_served_operation_or_its_binding
+  - test_firing_job_reads_only_its_triggers_pinned_version
+  - test_load_conversation_returns_latest_50_oldest_first_by_seq
+  - test_one_key_on_two_agents_opens_two_threads
+  - test_open_thread_finds_or_creates_the_callers_own_thread
+  - test_publish_and_test_run_refuse_a_connection_not_assigned_to_the_agent
+  - test_thread_key_outside_pattern_is_refused
+  - test_two_users_with_one_key_get_two_threads
+M07:
+  count: 34
+  elsewhere:
+    oaf-engines:
+    - test_engine_a_edits_file_and_saves_artifact
+    - test_engine_a_runs_through_broker_route
+  owed:
+  - test_a_repeated_refused_tool_call_ends_the_run
+  - test_the_refusal_count_survives_a_resume
+M08:
+  count: 80
+  kernel_tests:
+  - test_a_person_stops_and_starts_a_published_workflows_triggers
+  - test_a_publish_between_the_check_and_the_write_is_refused_and_keeps_its_triggers
+  - test_a_triggers_approval_is_bound_to_the_published_version_it_was_given_at
+  - test_a_triggers_card_shows_the_published_version_and_is_refused_unbound
+  - test_a_triggers_card_that_names_no_published_version_is_refused
+  - test_an_assistant_without_the_operation_cannot_touch_triggers
+  - test_m11s_reads_are_admitted_as_the_trigger_operation_they_serve
+  - test_the_assistant_stops_triggers_only_with_an_approval_of_exactly_that
+  elsewhere:
+    oaf-api:
+    - test_published_workflow_lists_its_published_versions_trio
+    - test_trio_order_rules
+    - test_trio_rule_names_every_catalogue_kind
+  retracted:
+  - test_published_workflow_is_read_only
+  beyond:
+  - test_a_follow_read_refused_without_the_publish_or_on_another_workflow
+  - test_a_person_reads_the_draft_with_no_confirmation
+  - test_a_publish_follow_reads_the_live_version_as_the_publish
+  - test_a_running_test_is_not_the_latest_completed_test
+  - test_a_test_of_the_same_digest_finishing_during_publish_waits_for_its_commit
+  - test_a_test_run_needs_connection_use_as_publish_does
+  - test_a_webhook_step_is_pinned_the_platforms_request_tool
+  - test_a_webhook_step_needs_an_http_connection_and_a_path_under_it
+  - test_cancelled_test_runs_do_not_count_as_the_latest
+  - test_check_expression_against_a_draft_node_uses_its_scope_shape
+  - test_check_expression_against_supplied_sample_items_reads_no_tenant_row
+  - test_confirmation_read_admitted_on_the_target_the_change_confirms
+  - test_confirmation_read_refused_on_a_target_the_change_does_not_confirm
+  - test_confirmation_read_refused_without_the_served_operation_or_its_binding
+  - test_create_after_the_first_was_deleted_is_admitted
+  - test_draft_problem_for_a_field_the_declared_upstream_shape_lacks_lists_available_fields
+  - test_firing_job_reads_only_its_triggers_pinned_version
+  - test_list_recipes_answers_the_kernel_search
+  - test_list_recipes_refuses_an_empty_query_or_a_limit_out_of_range
+  - test_node_kind_declares_the_rss_watcher_output_shape
+  - test_publish_after_a_passing_test_of_the_same_digest_is_not_refused
+  - test_publish_and_test_run_refuse_a_connection_not_assigned_to_the_workflow
+  - test_publish_and_test_run_refuse_a_connection_that_does_not_fit_the_nodes_tool
+  - test_publish_override_by_a_person_is_audited_and_recorded_on_the_version
+  - test_publish_override_from_a_run_is_refused
+  - test_publish_rechecks_the_gate_under_the_draft_row_lock
+  - test_publish_refused_when_the_latest_test_produced_no_output
+  - test_publish_refused_when_the_latest_test_run_failed
+  - test_publish_refused_with_no_passing_test_of_the_current_digest
+  - test_second_create_in_a_workflow_build_is_build_target_exists_naming_the_first
+  - test_second_create_in_a_workflow_build_is_refused_and_helper_agents_are_not
+  - test_test_freeze_and_publish_refuse_an_unreachable_node
+M09:
+  count: 166
+  kernel_tests:
+  - test_change_risk_is_one_list
+  - test_internal_declaration_kinds_callers_and_mutating
+  - test_internal_declaration_models_carry_no_tenant_id
+  elsewhere:
+    oaf-api:
+    - test_change_risk_is_enforced_at_the_write
+    oaf-orchestrator:
+    - test_build_waiver_never_answers_another_target
+    - test_build_waiver_never_reaches_a_non_assistant_run
+    - test_build_without_asking_answers_publish_and_test_run_of_created_targets
+    - test_change_risk_asks_only_for_what_widens_reach
+    - test_change_risk_fails_closed
+    - test_change_risk_never_applies_to_a_first_build_target
+    - test_change_waiver_answers_test_run_and_publish_of_its_target
+    - test_change_waiver_never_answers_another_target_or_an_import
+    - test_change_waiver_turned_off_mid_run_asks_again
+    - test_change_waiver_waives_change_risk_only_on_its_target
+    - test_first_build_answers_the_test_run_of_an_unpublished_target
+    - test_first_build_keeps_exactly_one_card_at_the_first_publish
+    - test_first_build_waives_the_create_tools_only_in_a_build_conversation
+    - test_gate_1_listener_loss_quiet_host
+    - test_gate_3_failover_epoch
+    - test_gate_4_few_writers_200_per_second
+    - test_gate_a_racing_workers
+    - test_gate_b_lease_heartbeat_slow_step_not_rerun
+    - test_gate_c_fencing_reaches_box_and_ledger
+    - test_gate_d_timers_wake_once_after_downtime
+    - test_gate_e_chaos_every_transition
+    - test_gate_e_postgres_restart_mid_step
+    - test_gate_f_mutation_controls_fail_the_suite
+    - test_input_starts_only_on_first_acceptance_of_a_received_input
+    - test_model_calls_used_counts_from_the_current_input
+    - test_negative_control_stub_engine_fails
+    - test_workspace_setting_waives_change_risk_only_on_its_targets
+  owed:
+  - test_act_without_asking_answer_is_used_once_and_refused_when_stale
+  - test_act_without_asking_answers_the_assistant_change_bound_to_its_revision_and_hash
+  - test_act_without_asking_does_not_answer_a_publish_of_another_target
+  - test_act_without_asking_leaves_connection_setup_and_run_time_approvals_alone
+  - test_act_without_asking_never_waives_a_non_assistant_runs_approval
+  - test_act_without_asking_turned_off_mid_run_asks_again
+  - test_act_without_asking_waives_tool_approval_only_for_an_assistant_runs_section_3_tools
+  - test_change_risk_unknown_element_asks
+  - test_change_waiver_leaves_the_failed_test_publish_gate
+  - test_pending_action_creator_person_unknown_falls_back_to_subject
+  - test_pending_action_same_person_cannot_answer_across_credentials
+  - test_setting_answer_kind_only_on_a_run_created_assistant_change
+  - test_workspace_setting_waives_change_risk
+  beyond:
+  - test_a_cursor_may_not_be_reused_under_another_filter
+  - test_a_run_with_no_operations_is_empty_not_refused
+  - test_another_runs_rows_are_not_listed
+  - test_consume_refused_when_the_request_differs_from_the_approved_one
+  - test_gate_decides_a_workflow_call_by_its_own_node
+  - test_gate_refuses_a_workflow_call_with_another_nodes_pin
+  - test_job_credential_gets_not_found_for_another_tenants_run
+  - test_job_credential_reads_a_run_of_its_own_tenant
+  - test_results_and_errors_are_not_handed_back_by_the_list
+  - test_run_committed_executable_only_by_firing_outcome_owner
+  - test_run_of_an_unassigned_target_fails_at_start_naming_the_connection
+  - test_run_operations_are_ordered_by_step_then_item
+  - test_run_operations_page_without_skipping_a_shared_item_index
+  - test_the_brokers_refusal_is_the_steps_tool_error_and_names_the_nodes_connection
+  - test_the_row_a_dead_box_left_is_visible_to_the_next_one
+  - test_the_states_filter_leaves_out_only_what_does_not_match
+  - test_triggered_start_refuses_a_target_its_trigger_does_not_pin
+  - test_triggered_start_refuses_a_target_that_is_not_live
+  - test_triggered_start_runs_the_targets_frozen_version
+  - test_workflow_step_carries_its_nodes_pin_and_only_its_connections_routes
+M10:
+  count: 147
+  kernel_tests:
+  - test_fake_broker_redacts_echoed_secret
+  - test_fake_broker_refuses_each_case_with_its_status_and_code_before_body_or_upstream
+  - test_fake_broker_refuses_in_the_section_3_order
+  - test_fake_broker_refuses_token_with_no_recorded_binding
+  - test_fake_broker_returns_redirects_unfollowed
+  - test_fake_broker_strips_credential_headers_before_injecting
+  - test_fake_broker_unreachable_and_max_spend_only_via_fail_next
+  elsewhere:
+    oaf-runner:
+    - test_egress_allowlist_change_and_its_installation_audit_commit_together
+    - test_egress_allowlist_entries_refused_for_non_operator
+    - test_egress_writer_is_nologin_nobypassrls_owns_only_a143_a144_and_holds_only_its_grants
+    - test_mail_route_password_never_reaches_the_box_or_a_response
+    - test_mail_route_read_uses_peek_and_only_the_seen_request_sets_a_flag
+    - test_mail_route_reads_and_sends_through_the_broker_against_a_stub
+    - test_mail_route_refuses_a_host_outside_secret_hosts_or_the_address_check
+    - test_mail_route_refuses_a_mailbox_the_route_does_not_list
+    - test_mail_route_refuses_a_port_or_tls_pair_it_does_not_admit_and_never_falls_back_to_plaintext
+    - test_mail_route_refuses_a_value_or_send_body_outside_the_grammar_and_a_message_over_the_cap
+    - test_mail_route_takes_no_step_no_spend_and_logs_no_mailbox_or_subject
+    - test_proxy_fetch_connects_only_to_the_checked_address
+    - test_proxy_fetch_drops_credentials_on_cross_origin_redirect
+    - test_proxy_fetch_oauth_exchange_mode_without_credential_only_from_oaf_api_post_no_redirect
+    - test_proxy_fetch_refused_and_unreachable_answer_the_same_error
+    - test_proxy_fetch_refuses_private_loopback_link_local_and_internal_ranges_and_redirects_to_them
+    - test_proxy_fetch_serves_key_test_post_under_session_and_api_key
+    - test_replace_egress_allowlist_refused_for_non_operator_session_job_run_and_no_credential
+    - test_replace_egress_allowlist_refuses_bad_shape_port_public_range_and_embedded_ipv4_and_writes_nothing
+    - test_replace_egress_allowlist_refuses_entry_overlapping_platform_network_or_metadata_address_and_writes_nothing
+    - test_worker_selects_only_target_port_tenants_route_kinds_and_writes_nothing
+  owed:
+  - test_chat_delivery_fetch_drops_the_token_on_a_cross_origin_redirect
+  - test_mcp_route_admits_initialize_initialized_tools_list_and_ping_without_a_pin
+  - test_mcp_route_admits_only_post_to_the_registered_endpoint
+  - test_mcp_route_admits_tools_call_only_for_a_pinned_tool_segment
+  - test_mcp_route_refusal_forwards_nothing_injects_no_secret_and_logs_no_params
+  - test_mcp_route_refuses_a_batch_an_encoded_body_and_an_unparsable_body_as_request_form
+  - test_mcp_route_refuses_every_other_method_as_path_refused
+  - test_proxy_fetch_serves_webhook_delivery_post_under_job
+  - test_runner_refuses_to_start_when_platform_networks_differ_from_the_table
+  beyond:
+  - test_api_route_number_placeholder_admits_one_plain_number_only
+  - test_api_route_refuses_git_refs_patch_on_own_repository
+  - test_basic_encoding_on_git_route_bearer_on_api_route
+  - test_broker_refuses_internal_upstream_addresses
+  - test_chat_delivery_fetch_follows_no_redirect
+  - test_connection_route_redacts_every_secret_form_across_chunks
+  - test_connection_route_without_an_allowlist_refuses_everything
+  - test_git_route_refuses_method_swapped_between_endpoints
+  - test_git_route_refuses_other_service_and_extra_query
+  - test_package_mount_refused_when_digest_not_in_run_pins
+  - test_query_injection_adds_the_secret_to_the_query_alone
+  - test_receive_pack_admits_only_the_runs_own_branch
+  - test_receive_pack_refuses_another_runs_branch
+  - test_receive_pack_refuses_deletion
+  - test_receive_pack_refuses_ref_outside_prefix
+  - test_receive_pack_with_content_encoding_refused
+M11:
+  count: 58
+  beyond:
+  - test_bound_trigger_target_answers_no_requester_for_a_real_firing
+  - test_fire_test_records_who_pressed_it_and_the_binding_answers_it
+  - test_fire_test_without_input_fetches_the_feed_once
+  - test_fire_test_without_input_on_a_webhook_is_input_required
+  - test_sample_watcher_answers_the_newest_item_and_marks_nothing_seen
+  - test_sample_watcher_fails_with_the_fetch_reason
+  - test_sample_watcher_refuses_a_connector_watcher
+  - test_watcher_killed_between_start_and_seen_starts_item_once
+  - test_webhook_202_body_has_run_id_and_status_url
+  - test_webhook_flood_of_500_calls_starts_at_most_the_limits
+M12:
+  count: 43
+M13:
+  count: 60
+  retracted:
+  - test_tenanted_sender_refuses_a_null_credential_kind
+  - test_untenanted_sender_refuses_a_forwarded_credential
+  owed:
+  - test_scope_must_match_operation
+  beyond:
+  - test_installation_entry_to_record_audit_refused_and_nothing_written
+  - test_tenant_entry_to_record_installation_audit_refused_and_nothing_written
+  - test_usage_grouped_by_agent_through_version_ref
+M15:
+  count: 82
+  kernel_tests:
+  - test_list_models_is_not_gated_and_carries_no_setting
+  elsewhere:
+    oaf-api:
+    - test_a_put_that_waits_on_the_lock_across_the_end_records_the_end
+    - test_assistant_prompt_asks_for_the_tools_capability
+    - test_assistant_prompt_resolves_a_named_provider_to_its_exact_id
+    - test_assistant_prompt_sets_only_a_model_that_meets_every_requirement
+    - test_assistant_prompt_with_no_current_model_says_so_and_compares_nothing
+    - test_model_list_prompt_is_served_only_to_a_run_whose_pins_carry_the_tool
+    - test_two_members_reading_after_the_end_record_it_once
+    oaf-box:
+    - test_list_models_tool_answers_the_reason_it_is_empty
+    - test_list_models_tool_answers_the_reference_row
+    - test_list_models_tool_passes_its_arguments_through_in_the_price_order
+    - test_list_models_tool_reads_providers_once_and_only_without_a_provider_id
+    - test_list_models_tool_reports_each_rate_as_its_source_row_has_it
+  owed:
+  - test_a_model_change_on_a_published_target_still_raises_its_card
+  beyond:
+  - test_a_returned_change_is_a_copy_of_the_stored_one
+  - test_act_without_asking_off_after_a_lapse_stays_off
+  - test_assistant_never_calls_create_openapi_import
+  - test_build_mode_names_only_the_run_in_scope
+  - test_build_waiver_keeps_a_deleted_target_in_created_and_never_unpublished
+  - test_request_add_asks_for_no_connection_when_no_chosen_operation_needs_one
+  - test_request_add_confirmed_imports_once_and_a_second_use_is_refused
+  - test_request_add_creates_one_assistant_change_with_the_import_diff
+  - test_request_add_is_answered_by_act_without_asking
+  - test_request_add_public_read_only_import_for_an_unpublished_target_is_answered_by_the_first_build_waiver
+  - test_request_add_with_a_connection_or_for_a_published_target_keeps_its_card
+  - test_tools_find_offers_the_remaining_operations_of_a_partly_imported_entry
+  - test_tools_find_returns_catalogue_entries_and_general_tools_with_its_matches
+  - test_undo_refused_when_the_user_lost_the_role_since
+  - test_undo_refuses_a_revision_the_box_claims_after_a_persons_edit
+  - test_undo_restores_the_audited_before_values
+M17:
+  count: 44
+  elsewhere:
+    oaf-api:
+    - test_backup_excludes_retired_master_key_past_retention
+    - test_backup_fails_when_window_exceeds_grace
+    - test_backup_includes_postgres_and_sealed_master_key_backups
+    - test_commands_refuse_without_maint_credential
+    - test_compose_up_starts_everything_with_no_edits_and_prints_link
+    - test_each_service_reads_only_its_own_service_token
+    - test_first_boot_never_creates_a_master_key
+    - test_first_boot_writes_one_login_per_service_and_no_superuser_password
+    - test_maint_credential_not_on_secrets_volume
+    - test_restore_drill_published_workflows_run
+    - test_restore_onto_fresh_install_brings_back_rows_files_and_secrets
+    - test_upgrade_check_always_drops_scratch_database
+    - test_upgrade_check_never_touches_live_database
+    - test_upgrade_check_refuses_when_disk_short
+    - test_upgrade_check_reports_what_would_break
+  owed:
+  - test_rollback_reapplies_database_level_state_and_runs_guard
+  - test_rollback_restores_backup_and_previous_image
+  - test_upgrade_takes_backup_before_migrating
+  beyond:
+  - test_runner_check_names_every_piece_it_found
+M18:
+  count: 76
+  beyond:
+  - test_a_grant_of_a_file_the_person_cannot_read_grants_nothing
+  - test_a_person_hands_a_file_of_the_run_input_to_that_run
+  - test_a_repeated_reserve_supersedes_an_upload_under_way
+  - test_a_run_hands_on_only_a_file_it_may_read
+  - test_intake_file_admits_only_a_job_credential
+  - test_intake_file_over_25_mib_is_too_large
+  - test_intake_job_bound_to_a_trigger_that_is_not_email_is_refused
+  - test_intake_job_file_for_another_trigger_is_refused
+  - test_intake_job_store_needs_a_firing_binding
+  - test_intake_job_stores_an_attachment_for_its_own_trigger
+  - test_orchestrator_list_of_another_run_is_not_found
+  - test_orchestrator_list_of_another_tenant_is_not_found
+  - test_orchestrator_stores_and_reads_back_a_list_of_its_own_run
