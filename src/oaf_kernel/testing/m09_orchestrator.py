@@ -4464,18 +4464,14 @@ class M09StepWorkSuite(ContractSuite):
         no other.
 
         Two nodes of one run, each on its own connection: neither step may see the other's route.
-        A node with no connection gets an empty list, and an empty list is left off the wire, so
-        the step a box on an older kernel still has to read is byte-for-byte the step it reads
-        today.
+        A node with no connection says so, and gets an empty list, which is left off the wire.
 
         **What this can and cannot prove.** The assignments are handed in, so the suite cannot test
-        that M9 *chose* the node's connection -- that is M9's own interpreter, and
-        ``StepAssignment`` carries no node connection to check it against (see
-        ``test_the_model_cannot_see_whose_connection_the_routes_are``). What the suite does test is
-        the hand-out: each step comes back with exactly its own routes and **no trace of another
-        step's**, which is a property of ``get_step_work`` and a real way for one connection's
-        address to reach the wrong box call. Each assertion below is therefore made twice -- the
-        route that must be there, and the other connection's that must not.
+        that M9 *chose* the node's connection: that is M9's own interpreter, which fills
+        ``connection_id`` from the frozen node. What the suite does test is the hand-out: each step
+        comes back naming its own connection, with exactly its own routes and **no trace of another
+        step's**. Each assertion below is therefore made twice -- the route that must be there, and
+        the other connection's that must not.
         """
         run = await harness.start_workflow()
         claim = await harness.claim(run)
@@ -4496,6 +4492,7 @@ class M09StepWorkSuite(ContractSuite):
         handed = await work.get_step_work(claim.ctx, run, claim.fencing, "k1")
         assert handed is not None
         assert handed.node_id == "call_left" and handed.tool == tool
+        assert handed.connection_id == left
         assert [(r.route, r.connection_id) for r in handed.routes] == [(f"{left}.api", left)]
         # The other node's connection appears nowhere in this step, base URL included.
         assert right not in handed.model_dump_json()
@@ -4503,7 +4500,7 @@ class M09StepWorkSuite(ContractSuite):
 
         handed = await work.get_step_work(claim.ctx, run, claim.fencing, "k2")
         assert handed is not None
-        assert handed.node_id == "call_right"
+        assert handed.node_id == "call_right" and handed.connection_id == right
         assert [(r.route, r.connection_id) for r in handed.routes] == [(f"{right}.api", right)]
         assert left not in handed.model_dump_json()
         await work.report_step_result(claim.ctx, run, second.step_id, claim.fencing, _ok({}))
@@ -4512,7 +4509,8 @@ class M09StepWorkSuite(ContractSuite):
         assert handed is not None and handed.routes == []
         # A node with no connection is given neither connection's address.
         assert left not in handed.model_dump_json() and right not in handed.model_dump_json()
-        # Left off the wire when empty: an older box forbids an unknown key.
+        # It names no connection, and says so; the empty list is left off the wire.
+        assert handed.model_dump(mode="json")["connection_id"] is None
         assert "routes" not in handed.model_dump()
         assert "routes" not in handed.model_dump_json()
 
@@ -5008,6 +5006,7 @@ def _tool_step(
         attempt=1,
         timeout_s=300,
         item_reference_threshold_bytes=threshold_bytes,
+        connection_id=connection_id,
         routes=routes,
     )
 
@@ -5042,6 +5041,7 @@ def _assignment(
         attempt=1,
         timeout_s=300,
         item_reference_threshold_bytes=threshold_bytes,
+        connection_id=None,
     )
 
 

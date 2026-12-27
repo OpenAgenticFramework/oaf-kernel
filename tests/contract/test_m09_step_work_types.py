@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from oaf_kernel.contracts.m08_workflows import NodeKindRef
 from oaf_kernel.contracts.m09_orchestrator import (
     ITEMS_REF_KIND,
+    STEP_CONNECTION_HEADER,
     STEP_ERROR_CODES,
     STEP_EXCEPTION_TYPE_MAX_LENGTH,
     STEP_EXCEPTION_TYPE_PATTERN,
@@ -57,6 +58,7 @@ def _assignment(
         attempt=1,
         timeout_s=300,
         item_reference_threshold_bytes=1024,
+        connection_id=None,
     )
 
 
@@ -227,11 +229,10 @@ def test_a_string_is_neither_arm() -> None:
 
 # --- routes (2026-11-29, OpenAgenticFramework#671) ----------------------------------------------
 #
-# ``StepAssignment`` forbids an unknown key, so a box on a kernel from before ``routes`` refuses an
-# assignment that carries it. It is omitted when empty (M09 amendment item 1 and item 6), and the
-# assertion that it is omitted is made against a **copy of the model without the field** rather
-# than against this module's own ``StepAssignment``: a check that an old reader still parses the
-# dump cannot be made by the reader that has the field.
+# ``StepAssignment`` forbids an unknown key, so a box on a kernel from before ``connection_id``
+# refuses an assignment that carries it, and M9's door leaves it out for that box (M09 *Amendments
+# (2026-12-26, OpenAgenticFramework#31)*). That such a box reads what is left is asserted against a
+# **copy of the model without the field**: the reader that has the field cannot show it.
 
 CONN = "conn_0abc"
 ROUTE = StepRoute(route=f"{CONN}.api", base_url="https://api.example.test", connection_id=CONN)
@@ -257,15 +258,15 @@ def _routed(**over: Any) -> StepAssignment:
         "attempt": 1,
         "timeout_s": 300,
         "item_reference_threshold_bytes": 1024,
+        "connection_id": CONN,
         "routes": [ROUTE],
     }
     return StepAssignment.model_validate({**fields, **over})
 
 
-class _StepAssignmentBeforeRoutes(BaseModel):
-    """``StepAssignment`` as a box on the kernel before ``routes`` has it: the same fields, the
-    same ``extra="forbid"``, and **no** ``routes``. The dump of a step with no routes is validated
-    against this, so "the key is omitted" is read by something that would refuse it."""
+class _StepAssignmentBeforeConnection(BaseModel):
+    """``StepAssignment`` as a box on the kernel before ``connection_id`` has it: the same fields
+    and the same ``extra="forbid"``, without that one."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -280,26 +281,46 @@ class _StepAssignmentBeforeRoutes(BaseModel):
     attempt: int
     timeout_s: int
     item_reference_threshold_bytes: int
+    routes: list[StepRoute] = []
 
 
-def test_a_stored_assignment_without_routes_still_validates_and_round_trips() -> None:
-    """Every field of this change is additive with a default, so a stored assignment written
-    before it reads back unchanged, over JSON and over Python."""
-    stored = _assignment(resolved_settings=[{"fields": {"ok": True}}])
-    assert stored.routes == []
-    assert StepAssignment.model_validate_json(stored.model_dump_json()) == stored
-    assert StepAssignment.model_validate(stored.model_dump()) == stored
+def test_an_assignment_that_does_not_name_its_connection_is_refused() -> None:
+    """Absent is not "none": a step of a node with no connection says null, in both dumps, and a
+    reader given neither refuses, whether or not the step has routes."""
+    bare = _assignment(resolved_settings=[{"fields": {"ok": True}}])
+    assert bare.connection_id is None
+    for step in (bare, _routed()):
+        for dump in (step.model_dump(), json.loads(step.model_dump_json())):
+            assert dump["connection_id"] == step.connection_id
+            assert StepAssignment.model_validate(dump) == step
+            del dump["connection_id"]
+            with pytest.raises(ValidationError) as refused:
+                StepAssignment.model_validate(dump)
+            assert [(e["type"], e["loc"]) for e in refused.value.errors()] == [
+                ("missing", ("connection_id",))
+            ]
+    assert "connection_id" in StepAssignment.model_json_schema(mode="validation")["required"]
+
+
+def test_an_older_box_reads_an_assignment_without_the_connection_and_no_other() -> None:
+    bare = _assignment(resolved_settings=[{"fields": {"ok": True}}])
+    for step in (bare, _routed()):
+        _StepAssignmentBeforeConnection.model_validate(
+            step.model_dump(mode="json", exclude={"connection_id"})
+        )
+        with pytest.raises(ValidationError):
+            _StepAssignmentBeforeConnection.model_validate(step.model_dump(mode="json"))
+
+
+def test_the_connection_header_passes_the_relay() -> None:
+    """The relay drops every ``OAF-`` header, so under such a name no box could ever be heard."""
+    assert not STEP_CONNECTION_HEADER.lower().startswith(("oaf-", "proxy-", "x-forwarded-"))
 
 
 def test_an_empty_routes_list_is_left_out_of_both_dumps() -> None:
-    """And the dump is read by a model that has no such field, which is the reader the omission
-    exists for."""
     bare = _assignment(resolved_settings=[{"fields": {"ok": True}}])
     assert "routes" not in bare.model_dump()
     assert "routes" not in json.loads(bare.model_dump_json())
-    # The point of the omission: an older reader, which forbids the key, parses it.
-    _StepAssignmentBeforeRoutes.model_validate(bare.model_dump())
-    _StepAssignmentBeforeRoutes.model_validate_json(bare.model_dump_json())
 
 
 def test_routes_are_kept_in_both_dumps_when_there_are_any() -> None:
@@ -311,9 +332,6 @@ def test_routes_are_kept_in_both_dumps_when_there_are_any() -> None:
         {"route": f"{CONN}.api", "base_url": "https://api.example.test", "connection_id": CONN}
     ]
     assert StepAssignment.model_validate_json(routed.model_dump_json()) == routed
-    # And the older reader refuses exactly this step, which is why oaf-box ships first.
-    with pytest.raises(ValidationError):
-        _StepAssignmentBeforeRoutes.model_validate(routed.model_dump())
 
 
 def test_a_route_is_named_for_its_own_connection() -> None:
@@ -329,44 +347,41 @@ def test_no_field_of_a_route_is_an_empty_string(field: str) -> None:
         StepRoute.model_validate({**ROUTE.model_dump(), field: ""})
 
 
-def test_routes_of_two_connections_are_refused_on_one_step() -> None:
-    """A step's routes belong to one same connection, which is as much as this model can see."""
-    other = "conn_0def"
-    with pytest.raises(ValidationError):
-        _routed(
-            routes=[
-                ROUTE,
-                StepRoute(
-                    route=f"{other}.api", base_url="https://api.example.test", connection_id=other
-                ),
-            ]
-        )
-
-
-def test_the_model_cannot_see_whose_connection_the_routes_are() -> None:
-    """The boundary of the validator above, pinned so nobody assumes it is wider than it is.
-
-    The contract gives ``StepAssignment`` two new fields, ``tool`` and ``routes``, and **no field
-    naming the node's connection**. So a route set belonging consistently to some other connection
-    is internally consistent and validates: the model has nothing to compare it against. The
-    guarantee that the routes are *the node's* is M9's, where the frozen node and the route specs
-    are both in hand.
-
-    This test exists so that the day someone reads the class docstring's "the node's own
-    ``connection_id`` and no other" and reaches for this model to enforce it, a test tells them
-    where the check really lives. It is not an endorsement: it is the gap, written down.
-    """
-    other = "conn_0def"
-    wrong = _routed(
-        routes=[
-            StepRoute(
-                route=f"{other}.api", base_url="https://api.example.test", connection_id=other
-            )
-        ]
+def _of(connection_id: str, template: str = "api") -> StepRoute:
+    return StepRoute(
+        route=f"{connection_id}.{template}",
+        base_url="https://api.example.test",
+        connection_id=connection_id,
     )
-    assert [r.connection_id for r in wrong.routes] == [other]
-    # And nothing on the assignment could have contradicted it.
-    assert "connection_id" not in StepAssignment.model_fields
+
+
+@pytest.mark.parametrize("mine", [CONN, "conn_0def"])
+def test_routes_of_two_connections_are_refused_on_one_step(mine: str) -> None:
+    with pytest.raises(ValidationError):
+        _routed(connection_id=mine, routes=[_of(CONN), _of("conn_0def")])
+
+
+def test_routes_of_another_connection_are_refused_though_they_agree() -> None:
+    """The routes agree with each other and with themselves; the node names another connection."""
+    other = "conn_0def"
+    wrong = [_of(other), _of(other, "raw")]
+    assert _routed(connection_id=other, routes=wrong).routes == wrong
+    with pytest.raises(ValidationError, match="the connection its node names"):
+        _routed(connection_id=CONN, routes=wrong)
+
+
+@pytest.mark.parametrize("none", [None, ""])
+def test_a_node_that_names_no_connection_carries_no_route(none: str | None) -> None:
+    assert _routed(connection_id=none, routes=[]).connection_id == none
+    with pytest.raises(ValidationError):
+        _routed(connection_id=none)
+
+
+def test_a_step_may_name_a_connection_and_carry_no_route() -> None:
+    """A webhook step published before it had a pin names its connection and has no tool: it must
+    still be handed out, to fail ``no_tool_pinned`` in the box as it does today."""
+    assert _routed(tool=None, routes=[]).connection_id == CONN
+    assert _routed(routes=[]).routes == []
 
 
 def test_routes_without_a_tool_are_refused() -> None:
