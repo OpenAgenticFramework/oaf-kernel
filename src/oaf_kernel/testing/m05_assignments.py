@@ -675,9 +675,12 @@ class M05AssignmentReadsSuite(ContractSuite):
         assert await _code(harness.list_connection_assignments(stranger, conn)) == (
             "connection.not_found"
         )
-        for outsider in (stranger, key):
-            await harness.let_read_connection(conn, outsider)
-            assert len(await harness.list_connection_assignments(outsider, conn)) == 1
+        # A share names a user or a team, so the key cannot be given one (oaf-kernel#13).
+        await harness.let_read_connection(conn, stranger)
+        assert len(await harness.list_connection_assignments(stranger, conn)) == 1
+        assert await _code(harness.list_connection_assignments(key, conn)) == (
+            "connection.not_found"
+        )
         # An unrestricted one has none, and is withheld the same way.
         free = await harness.create_connection(owner, "http_bearer", name="F", restricted=False)
         assert await harness.list_connection_assignments(owner, free) == []

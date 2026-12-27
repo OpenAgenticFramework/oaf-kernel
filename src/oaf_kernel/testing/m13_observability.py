@@ -1603,11 +1603,12 @@ class M13ObservabilitySuite(_Phase4, ContractSuite):
         # One argument, the action: there is no parameter an actor could be passed in.
         signature = await harness.db(
             "oaf_owner",
-            "SELECT p.proargtypes::regtype[]::text FROM pg_proc p JOIN pg_namespace n "
+            "SELECT p.pronargs = 1 AND p.proargtypes[0] = 'text'::regtype "
+            "FROM pg_proc p JOIN pg_namespace n "
             "ON n.oid = p.pronamespace "
             "WHERE n.nspname = 'm13_observability' AND p.proname = 'record_link_audit'",
         )
-        assert signature == [("{text}",)]
+        assert signature == [(True,)]
         link = await harness.file_link("a")
         await harness.db(
             await harness.m18_link_owner(), LINK_AUDIT, {"action": "planted.x"}, ctx=link.ctx
@@ -1641,19 +1642,34 @@ class M13ObservabilitySuite(_Phase4, ContractSuite):
     ) -> None:
         """Section 1 (README C30): ``audit_entries``, ``alerts``, ``alert_rules`` and ``outbox``
         admit a ``job`` credential; M13's other tenant tables refuse it, and so do the
-        installation tables, which no tenant credential reaches."""
+        installation tables, which no tenant credential reaches. The outbox is written and not
+        read: a worker reads one only through ``read_outbox`` (R38)."""
         job = await harness.context("a", "job")
-        for table in ("audit_entries", "alerts", "alert_rules", "outbox"):
+        for table in ("audit_entries", "alerts", "alert_rules"):
             await harness.db(
                 "oaf_worker", f"SELECT count(*) FROM m13_observability.{table}", ctx=job
             )
-        for table in (
-            "notification_channels",
-            "notification_deliveries",
-            "installation_audit",
-            "email_settings",
-            "telemetry_settings",
-        ):
+        event = (
+            "INSERT INTO m13_observability.outbox "
+            "(tenant_id, type, actor_kind, actor_id, payload) "
+            "VALUES ({tenant}, 'observability.alert.raised', 'job', :actor, '{{}}')"
+        )
+        actor = {"actor": job.actor.id}
+        await harness.db("oaf_worker", event.format(tenant="oaf.current_tenant()"), actor, ctx=job)
+        with pytest.raises(DbRefused):  # the wall answers, not the grant alone
+            await harness.db("oaf_worker", event.format(tenant="gen_random_uuid()"), actor, ctx=job)
+        # A table that is not there refuses too, which would say nothing about its wall. The two
+        # notification tables came in phase 4, so they are asked only where they exist.
+        for table in ("notification_channels", "notification_deliveries"):
+            [(there,)] = await harness.db(
+                "oaf_owner", f"SELECT to_regclass('m13_observability.{table}') IS NOT NULL"
+            )
+            if there:
+                with pytest.raises(DbRefused):
+                    await harness.db(
+                        "oaf_worker", f"SELECT count(*) FROM m13_observability.{table}", ctx=job
+                    )
+        for table in ("installation_audit", "email_settings", "telemetry_settings"):
             with pytest.raises(DbRefused):
                 await harness.db(
                     "oaf_worker", f"SELECT count(*) FROM m13_observability.{table}", ctx=job

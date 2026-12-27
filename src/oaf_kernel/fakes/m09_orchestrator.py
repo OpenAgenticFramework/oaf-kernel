@@ -2699,9 +2699,11 @@ class FakeOrchestrator:
             await self._require_live_target(ctx, target)
         # The commit check: the firing's bound job credential, re-read in the committing
         # transaction (the real one can be revoked between the two). A revoked credential
-        # commits nothing at all.
+        # commits nothing at all. The race is a revocation after ``_require`` read the credential
+        # live at the top; ``test_a_credential_revoked_during_a_triggered_start_commits_nothing``
+        # fails without this read.
         #
-        # This is the re-read that refuses a context a calling fake built for itself -- there is no
+        # It also refuses a context a calling fake built for itself -- there is no
         # row to find, so mint through ``FakeIdentity.issue`` (see the package docstring and
         # oaf-kernel#137). ``credential_is_live`` raises and names the seam for that case; the
         # ``False`` below is only ever a credential that exists and is dead or out of tenant.
