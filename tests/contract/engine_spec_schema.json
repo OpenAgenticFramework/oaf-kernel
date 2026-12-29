@@ -1,0 +1,838 @@
+{
+ "$defs": {
+  "AgentConfiguration": {
+   "additionalProperties": false,
+   "properties": {
+    "avatar_file_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "background_knowledge": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "guidelines": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "name": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "purpose": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "role": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "specialisation": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "name",
+    "prompt"
+   ],
+   "type": "object"
+  },
+  "AgentEngineSettings": {
+   "additionalProperties": true,
+   "properties": {},
+   "type": "object"
+  },
+  "AgentExample": {
+   "additionalProperties": false,
+   "properties": {
+    "input": {
+     "type": "string"
+    },
+    "output": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "input",
+    "output"
+   ],
+   "type": "object"
+  },
+  "AgentLimits": {
+   "additionalProperties": false,
+   "properties": {
+    "idle_pause_s": {
+     "default": 600,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "max_run_time_s": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "max_spend": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0.0,
+       "type": "number"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "max_steps": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  },
+  "AgentVersionRef": {
+   "additionalProperties": false,
+   "properties": {
+    "agent_id": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "kind": {
+     "const": "agent",
+     "default": "agent",
+     "type": "string"
+    },
+    "version": {
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "agent_id",
+    "version"
+   ],
+   "type": "object"
+  },
+  "BoxRoute": {
+   "additionalProperties": false,
+   "properties": {
+    "base_url": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "connection_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "protocol": {
+     "anyOf": [
+      {
+       "enum": [
+        "openai_chat",
+        "anthropic_messages",
+        "bedrock_converse",
+        "gemini"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "provider_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "provider_kind": {
+     "anyOf": [
+      {
+       "enum": [
+        "anthropic",
+        "openai",
+        "openrouter",
+        "bedrock",
+        "gemini",
+        "ollama",
+        "openai_compatible"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "route": {
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "route",
+    "base_url"
+   ],
+   "type": "object"
+  },
+  "Checkout": {
+   "additionalProperties": false,
+   "properties": {
+    "branch": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "path": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "ref": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "remote": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "ConversationTurn": {
+   "additionalProperties": false,
+   "properties": {
+    "role": {
+     "enum": [
+      "user",
+      "assistant"
+     ],
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "role",
+    "text"
+   ],
+   "type": "object"
+  },
+  "FrozenAgent": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed_hosts": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "bound_connection_ids": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "uniqueItems": true
+    },
+    "child_agents": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/AgentVersionRef"
+     },
+     "type": "array"
+    },
+    "configuration": {
+     "$ref": "#/$defs/AgentConfiguration"
+    },
+    "engine_id": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "engine_settings": {
+     "$ref": "#/$defs/AgentEngineSettings",
+     "default": {}
+    },
+    "engine_version": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "examples": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/AgentExample"
+     },
+     "type": "array"
+    },
+    "input_schema": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "installation_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "knowledge_mode": {
+     "anyOf": [
+      {
+       "enum": [
+        "prompt",
+        "indexed"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "knowledge_set_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limits": {
+     "$ref": "#/$defs/AgentLimits",
+     "default": {
+      "max_run_time_s": null,
+      "max_spend": null,
+      "max_steps": null
+     }
+    },
+    "long_lived": {
+     "default": false,
+     "type": "boolean"
+    },
+    "memory": {
+     "$ref": "#/$defs/MemorySettings",
+     "default": {
+      "conversation": false,
+      "notes": false,
+      "notes_scope": "agent"
+     }
+    },
+    "model": {
+     "$ref": "#/$defs/ModelSettings"
+    },
+    "output_schema": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "release_generation": {
+     "anyOf": [
+      {
+       "pattern": "^sha256:[0-9a-f]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "runner_labels": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "uniqueItems": true
+    },
+    "summary_only": {
+     "default": false,
+     "type": "boolean"
+    },
+    "tools": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/PinnedAgentTool"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "configuration",
+    "model",
+    "engine_id",
+    "engine_version"
+   ],
+   "type": "object"
+  },
+  "MemoryBinding": {
+   "additionalProperties": false,
+   "properties": {
+    "conversation_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "kind": {
+     "default": "none",
+     "enum": [
+      "agent_thread",
+      "assistant_conversation",
+      "none"
+     ],
+     "type": "string"
+    },
+    "thread_id": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object"
+  },
+  "MemorySettings": {
+   "additionalProperties": false,
+   "properties": {
+    "conversation": {
+     "default": false,
+     "type": "boolean"
+    },
+    "notes": {
+     "default": false,
+     "type": "boolean"
+    },
+    "notes_scope": {
+     "default": "agent",
+     "enum": [
+      "agent",
+      "thread"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "ModelChoice": {
+   "additionalProperties": false,
+   "properties": {
+    "model_name": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "provider_id": {
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "provider_id",
+    "model_name"
+   ],
+   "type": "object"
+  },
+  "ModelSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "creativity": {
+     "anyOf": [
+      {
+       "maximum": 1.0,
+       "minimum": 0.0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "fallback": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/ModelChoice"
+     },
+     "type": "array"
+    },
+    "max_tokens": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "model": {
+     "$ref": "#/$defs/ModelChoice"
+    },
+    "provider_ids": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "uniqueItems": true
+    },
+    "reasoning_strategy": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "type": "object"
+  },
+  "PinnedAgentTool": {
+   "additionalProperties": false,
+   "properties": {
+    "approval_off": {
+     "default": false,
+     "type": "boolean"
+    },
+    "pin": {
+     "$ref": "#/$defs/ToolPin"
+    },
+    "safe_after_untrusted": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "pin"
+   ],
+   "type": "object"
+  },
+  "ToolPin": {
+   "additionalProperties": false,
+   "properties": {
+    "identity_digest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "package": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "package_version": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "schema_version": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "tool_id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "package",
+    "package_version",
+    "tool_id",
+    "schema_version",
+    "identity_digest"
+   ],
+   "type": "object"
+  }
+ },
+ "additionalProperties": false,
+ "properties": {
+  "api_base_url": {
+   "minLength": 1,
+   "type": "string"
+  },
+  "broker_token": {
+   "format": "password",
+   "type": "string",
+   "writeOnly": true
+  },
+  "checkout": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Checkout"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "conversation": {
+   "default": [],
+   "items": {
+    "$ref": "#/$defs/ConversationTurn"
+   },
+   "type": "array"
+  },
+  "definition": {
+   "$ref": "#/$defs/FrozenAgent"
+  },
+  "fencing": {
+   "minimum": 1,
+   "type": "integer"
+  },
+  "limits": {
+   "$ref": "#/$defs/AgentLimits",
+   "default": {
+    "max_run_time_s": null,
+    "max_spend": null,
+    "max_steps": null
+   }
+  },
+  "memory_binding": {
+   "$ref": "#/$defs/MemoryBinding",
+   "default": {
+    "conversation_id": null,
+    "kind": "none",
+    "thread_id": null
+   }
+  },
+  "parent_run_id": {
+   "anyOf": [
+    {
+     "minLength": 1,
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "routes": {
+   "default": [],
+   "items": {
+    "$ref": "#/$defs/BoxRoute"
+   },
+   "type": "array"
+  },
+  "run_id": {
+   "minLength": 1,
+   "type": "string"
+  },
+  "run_token": {
+   "format": "password",
+   "type": "string",
+   "writeOnly": true
+  },
+  "step_id": {
+   "anyOf": [
+    {
+     "minLength": 1,
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "task_input": {
+   "additionalProperties": true,
+   "type": "object"
+  },
+  "untrusted_input_seen": {
+   "default": false,
+   "type": "boolean"
+  },
+  "workspace_path": {
+   "anyOf": [
+    {
+     "minLength": 1,
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  }
+ },
+ "required": [
+  "definition",
+  "run_id",
+  "fencing",
+  "broker_token",
+  "api_base_url",
+  "run_token"
+ ],
+ "type": "object"
+}

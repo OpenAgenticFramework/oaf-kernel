@@ -8,7 +8,9 @@ what M9 uses to leave them out for an engine of an older revision.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -17,22 +19,35 @@ from oaf_kernel.contracts.m07_engines import (
     ENGINE_SPEC_ADDED,
     ENGINE_SPEC_VERSION,
     EngineDescriptor,
+    EngineRunSpec,
     engine_spec_field_paths,
     spec_for_engine,
 )
 
-FIELDS = Path(__file__).with_name("engine_spec_fields.txt")
+SCHEMA = Path(__file__).with_name("engine_spec_schema.json")
 DIGEST = "sha256:" + "a" * 64
 
 
-def test_the_spec_fields_are_the_ones_this_revision_names() -> None:
-    recorded = set(FIELDS.read_text().split())
-    current = set(engine_spec_field_paths())
+def _shape(node: Any) -> Any:
+    """The schema less its prose: a docstring edit is not a change an engine sees."""
+    if isinstance(node, dict):
+        return {k: _shape(v) for k, v in node.items() if k not in ("description", "title")}
+    if isinstance(node, list):
+        return [_shape(v) for v in node]
+    return node
+
+
+def test_the_spec_shape_is_the_one_this_revision_records() -> None:
+    """Names, types and allowed values: an older engine refuses a new field and a new value
+    alike. A change here means an older engine may refuse what M9 now writes: move
+    ENGINE_SPEC_VERSION and name what was added in ENGINE_SPEC_ADDED, then record the schema
+    again (``EngineRunSpec.model_json_schema()`` less descriptions and titles)."""
+    current = _shape(EngineRunSpec.model_json_schema())
+    recorded = json.loads(SCHEMA.read_text())
     assert current == recorded, (
-        "the engine run spec's fields changed. Move ENGINE_SPEC_VERSION, name the new fields in "
-        "ENGINE_SPEC_ADDED under it, and rewrite engine_spec_fields.txt: an engine image of an "
-        f"older revision refuses them. Added: {sorted(current - recorded)}, "
-        f"removed: {sorted(recorded - current)}"
+        "the engine run spec's shape changed: an engine image of an older revision may refuse "
+        "it. Move ENGINE_SPEC_VERSION, name the addition in ENGINE_SPEC_ADDED, and record "
+        "engine_spec_schema.json again."
     )
 
 
