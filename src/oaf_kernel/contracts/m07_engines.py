@@ -45,7 +45,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, Protocol, Self
+from typing import Annotated, Any, Literal, Protocol, Self, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
@@ -66,6 +66,8 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.providers import ModelInfo, ProviderKind, ProviderProtocol
 
 __all__ = [
+    "ENGINE_SPEC_ADDED",
+    "ENGINE_SPEC_VERSION",
     "ALWAYS_ALLOWED_EVENTS",
     "BROKER_LIMIT_CODES",
     "REQUIRED_WHEN_RESUMABLE",
@@ -86,6 +88,8 @@ __all__ = [
     "ConversationTurn",
     "Engine",
     "EngineDescriptor",
+    "engine_spec_field_paths",
+    "spec_for_engine",
     "EngineDescriptorFile",
     "EngineEvent",
     "EngineOutcome",
@@ -561,6 +565,73 @@ class EngineRunSpec(BaseModel):
 # ---------------------------------------------------------------- the outcome of a run
 
 
+#: The engine run spec's revision (oaf-orchestrator#52). A published version runs on the engine
+#: image of the generation it was frozen against, and that image's kernel refuses a spec field it
+#: does not know. So every change to the fields under ``EngineRunSpec`` moves this number, and
+#: ``ENGINE_SPEC_ADDED`` names what each revision added. Revision 0 is the spec as every engine
+#: before the field ``EngineDescriptor.spec_version`` existed reads it.
+ENGINE_SPEC_VERSION = 1
+
+#: What each revision added, as dotted paths below ``EngineRunSpec`` (a list's items have no index:
+#: ``routes.provider_kind`` is that field on every route). ``spec_for_engine`` leaves these out for
+#: an engine of an older revision.
+ENGINE_SPEC_ADDED: Mapping[int, tuple[str, ...]] = MappingProxyType(
+    {
+        1: ("routes.provider_kind",),
+    }
+)
+
+
+def _models_in(annotation: Any) -> Iterable[type[BaseModel]]:
+    origin = get_origin(annotation)
+    if origin is None:
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            yield annotation
+        return
+    for arg in get_args(annotation):
+        yield from _models_in(arg)
+
+
+def engine_spec_field_paths() -> tuple[str, ...]:
+    """Every field under ``EngineRunSpec`` as a dotted path, sorted: the shape a revision pins."""
+    out: set[str] = set()
+
+    def walk(model: type[BaseModel], prefix: str, seen: frozenset[type[BaseModel]]) -> None:
+        if model in seen:
+            return
+        for name, field in model.model_fields.items():
+            out.add(prefix + name)
+            for sub in _models_in(field.annotation):
+                walk(sub, f"{prefix}{name}.", seen | {model})
+
+    walk(EngineRunSpec, "", frozenset())
+    return tuple(sorted(out))
+
+
+def _drop(node: Any, path: Sequence[str]) -> Any:
+    if isinstance(node, list):
+        return [_drop(item, path) for item in node]
+    if not isinstance(node, dict) or path[0] not in node:
+        return node
+    head, rest = path[0], path[1:]
+    if not rest:
+        return {k: v for k, v in node.items() if k != head}
+    return {**node, head: _drop(node[head], rest)}
+
+
+def spec_for_engine(document: Mapping[str, Any], spec_version: int) -> dict[str, Any]:
+    """``document`` (an ``EngineRunSpec`` as JSON) less every field added after ``spec_version``,
+    so an engine of that revision reads it. The input is not changed. A revision this kernel does
+    not know is refused: there is no telling what such an engine reads."""
+    if not 0 <= spec_version <= ENGINE_SPEC_VERSION:
+        raise ValueError(f"engine spec revision {spec_version} is not one this kernel knows")
+    out: dict[str, Any] = dict(document)
+    for revision in range(spec_version + 1, ENGINE_SPEC_VERSION + 1):
+        for path in ENGINE_SPEC_ADDED[revision]:
+            out = _drop(out, path.split("."))
+    return out
+
+
 class Finished(BaseModel):
     """``finished(output, files, usage_known)``: the agent completed the task."""
 
@@ -638,6 +709,10 @@ class EngineDescriptor(BaseModel):
     supported_provider_protocols: frozenset[ProviderProtocol] = frozenset()
     needs_workspace: bool = False
     needs_git_checkout: bool = False
+    #: The engine run spec revision this image reads (``ENGINE_SPEC_VERSION``; oaf-orchestrator#52).
+    #: 0 for a descriptor recorded before this field, which is what every such image reads: M9
+    #: writes the spec through ``spec_for_engine`` with it.
+    spec_version: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _optional_events_are_optional_types(self) -> Self:
