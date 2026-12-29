@@ -27,6 +27,12 @@ from oaf_kernel.providers._adapter import (
     response_retry_after,
     transient_for_status,
 )
+from oaf_kernel.providers.openai_responses import (
+    ResponseFailed,
+    ResponsesStreamDecoder,
+    decode_responses,
+    encode_responses_request,
+)
 from oaf_kernel.providers.tool_schema import tool_parameters
 from oaf_kernel.providers.types import (
     DEFAULT_MAX_RETRIES,
@@ -205,6 +211,24 @@ def refused_default_reasoning(exc: Exception, req: ChatRequest) -> bool:
     return "reasoning_effort" in said and "'none'" in said
 
 
+def needs_responses(exc: Exception, req: ChatRequest) -> bool:
+    """Whether a 400 is OpenAI saying this call's tools cannot go beside reasoning on Chat
+    Completions at all: tools refused beside the effort with no value to turn it off
+    (gpt-6.2-sol: *"function tools conflict with the default 'reasoning_effort'"*), or ``none``
+    itself refused (*"'reasoning_effort' does not support 'none' with this model"*), or a mode the
+    caller asked for refused beside tools. OpenAI takes such a call on its Responses API.
+
+    Only for a route to OpenAI itself (``OpenAIChatAdapter``'s ``provider_kind``): another
+    server on this protocol may not have that API, and its own refusal is passed on as it came.
+    """
+    if not req.tools or not isinstance(exc, ApiError) or exc.status != 400:
+        return False
+    said = str(exc.details.get("provider_message", ""))
+    if "reasoning_effort" not in said:
+        return False
+    return "function tools" in said.lower() or "does not support 'none'" in said
+
+
 def _usage(usage: Any) -> tuple[int | None, int | None, int | None]:
     """Input, output and cached tokens as reported. A field the provider omitted stays ``None``
     (ADR 0001 rule 7): an absent count is not a zero, and it is never derived from the text."""
@@ -324,7 +348,13 @@ class _StreamDecoder:
 
 
 class OpenAIChatAdapter(HttpLLMAdapter):
-    """OpenAI Chat Completions over the ``openai`` SDK."""
+    """OpenAI Chat Completions over the ``openai`` SDK.
+
+    ``provider_kind`` is the route's provider kind. On ``openai`` a call Chat Completions refuses
+    for its tools beside reasoning (``needs_responses``) is sent again on OpenAI's Responses API,
+    and that model's later calls go there from the start. Any other kind, or none, keeps Chat
+    Completions only.
+    """
 
     protocol: ClassVar[ProviderProtocol] = "openai_chat"
 
@@ -336,8 +366,12 @@ class OpenAIChatAdapter(HttpLLMAdapter):
         models: Sequence[ModelInfo] = (),
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: float = 60.0,
+        provider_kind: str | None = None,
     ) -> None:
         super().__init__(base_url, credential, models=models, max_retries=max_retries)
+        self._provider_kind = provider_kind
+        #: Models this adapter has sent to the Responses API: their later calls start there.
+        self._responses_models: set[str] = set()
         try:
             from openai import AsyncOpenAI
         except ModuleNotFoundError as exc:  # pragma: no cover - exercised by the extras test
@@ -377,36 +411,61 @@ class OpenAIChatAdapter(HttpLLMAdapter):
 
     # --- the wire ----------------------------------------------------------------------------
 
-    async def _send_chat(self, req: ChatRequest) -> ChatResponse:
-        body = encode_request(req)
-        refused: Exception | None = None
+    def _responses_after(self, exc: Exception, req: ChatRequest) -> bool:
+        return self._provider_kind == "openai" and needs_responses(exc, req)
+
+    def _starts_on_responses(self, req: ChatRequest) -> bool:
+        return self._provider_kind == "openai" and req.model in self._responses_models
+
+    async def _chat_completion(self, req: ChatRequest, body: dict[str, Any]) -> Any:
+        """The chat call, sent once more with reasoning off when the model chose a mode nobody
+        asked for. ``None`` when the call belongs on the Responses API instead.
+
+        The model is remembered for the Responses API only when chat cannot take its tools at all:
+        refused with no value to turn reasoning off, or refused ``none`` itself. A model refused
+        only because the caller asked for a mode still takes a call that asks for none on chat."""
         try:
-            payload = await self.guard(self._client.chat.completions.create(**body))
+            return await self.guard(self._client.chat.completions.create(**body))
         except ApiError as exc:
+            if self._responses_after(exc, req) and not refused_default_reasoning(exc, req):
+                if not req.reasoning:
+                    self._responses_models.add(req.model)
+                return None
             if not refused_default_reasoning(exc, req):
                 raise
-            refused = exc
-        if refused is not None:
-            payload = await self.guard(
+        try:
+            return await self.guard(
                 self._client.chat.completions.create(**body, reasoning_effort="none")
             )
-        return decode_response(payload)
+        except ApiError as exc:
+            if self._responses_after(exc, req):
+                self._responses_models.add(req.model)
+                return None
+            raise
+
+    async def _send_chat(self, req: ChatRequest) -> ChatResponse:
+        if not self._starts_on_responses(req):
+            payload = await self._chat_completion(req, encode_request(req))
+            if payload is not None:
+                return decode_response(payload)
+        answer = await self.guard(self._client.responses.create(**encode_responses_request(req)))
+        return decode_responses(answer)
 
     async def _send_stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
+        stream: Any = None
+        if not self._starts_on_responses(req):
+            # ADR 0001 rule 7: a stream always asks for usage, or the broker has none to record.
+            body = {
+                **encode_request(req),
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            stream = await self._chat_completion(req, body)
+        if stream is None:
+            async for event in self._responses_stream(req):
+                yield event
+            return
         decoder = _StreamDecoder()
-        # ADR 0001 rule 7: a stream always asks for usage, or the broker has none to record.
-        body = {**encode_request(req), "stream": True, "stream_options": {"include_usage": True}}
-        refused: Exception | None = None
-        try:
-            stream = await self.guard(self._client.chat.completions.create(**body))
-        except ApiError as exc:
-            if not refused_default_reasoning(exc, req):
-                raise
-            refused = exc
-        if refused is not None:
-            stream = await self.guard(
-                self._client.chat.completions.create(**body, reasoning_effort="none")
-            )
         # The raise is after the handler for the reason ``guard`` documents: inside it,
         # ``__context__`` would keep the vendor exception, which holds the credential.
         failure: Exception | None = None
@@ -420,6 +479,31 @@ class OpenAIChatAdapter(HttpLLMAdapter):
             raise failure from None
         for event in decoder.tail():
             yield event
+
+    async def _responses_stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
+        """One call on the Responses API, streamed. Its usage arrives on the closing event, so
+        nothing extra is asked for; a ``response.failed`` is the provider's error, redacted."""
+        stream = await self.guard(
+            self._client.responses.create(**encode_responses_request(req), stream=True)
+        )
+        decoder = ResponsesStreamDecoder()
+        failure: Exception | None = None
+        try:
+            async for event in stream:
+                for out in decoder.event(event):
+                    yield out
+        except ResponseFailed as failed:
+            failure = failure_for_status(
+                failed.status,
+                {"error": {"message": failed.message}},
+                (self._credential.get_secret_value(),),
+            )
+        except Exception as exc:
+            failure = self._translate(exc)
+        if failure is not None:
+            raise failure from None
+        for out in decoder.tail():
+            yield out
 
     async def aclose(self) -> None:
         await self._client.close()
