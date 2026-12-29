@@ -75,4 +75,7 @@ def adapter_for_kind(
     protocol = PROTOCOL_BY_KIND.get(kind)
     if protocol is None:
         raise ApiError("provider.kind_unsupported", status=400, details={"kind": kind})
+    if protocol == "openai_chat":
+        # The one adapter that acts on the kind: OpenAI itself has the Responses API.
+        options.setdefault("provider_kind", kind)
     return adapter_for(protocol, base_url, credential, models=models, **options)
