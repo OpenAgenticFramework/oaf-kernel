@@ -214,6 +214,8 @@ async def test_a_mode_the_caller_asked_for_is_kept_on_the_responses_api(
     await adapter.chat(_tool_request(reasoning="high"))
     (_, _), (path, body) = _sent(server)
     assert path.endswith("/responses") and body["reasoning"] == {"effort": "high"}
+    # Chat still takes this model's calls that ask for no mode (its ``none`` retry): not moved.
+    assert "gpt-6.2-sol" not in adapter._responses_models
 
 
 @pytest.mark.parametrize("kind", [None, "openrouter", "ollama", "openai_compatible"])
@@ -307,13 +309,19 @@ async def test_a_stream_moves_too_and_reads_the_call_and_the_counts(
     assert path.endswith("/responses") and body["stream"] is True
 
 
-async def test_a_failed_stream_is_the_providers_error(replay_factory: list[ReplayServer]) -> None:
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("server_error", "llm.provider_error"), ("invalid_prompt", "request.validation")],
+)
+async def test_a_failed_stream_is_the_providers_error_of_its_kind(
+    code: str, expected: str, replay_factory: list[ReplayServer]
+) -> None:
     failed = {
         **RESPONSE,
         "status": "failed",
         "output": [],
         "usage": None,
-        "error": {"code": "server_error", "message": "the model broke"},
+        "error": {"code": code, "message": "the model broke"},
     }
     server = ReplayServer(
         "openai_chat", [TOOLS_CONFLICT, _sse([{"type": "response.failed", "response": failed}])]
@@ -321,7 +329,7 @@ async def test_a_failed_stream_is_the_providers_error(replay_factory: list[Repla
     replay_factory.append(server)
     with pytest.raises(ApiError) as caught:
         _ = [e async for e in _openai(server).stream_chat(_tool_request())]
-    assert caught.value.code == "llm.provider_error"
+    assert caught.value.code == expected
 
 
 def test_adapter_for_kind_tells_the_openai_adapter_its_kind() -> None:

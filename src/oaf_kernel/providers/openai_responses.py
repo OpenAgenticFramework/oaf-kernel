@@ -75,7 +75,13 @@ def _content(message: Message) -> list[dict[str, Any]] | str:
             )
             typed.append({"type": "input_image", "image_url": url or part.file_id})
         elif isinstance(part, FilePart):
-            typed.append({"type": "input_file", "filename": part.name, "file_data": part.data})
+            # This API takes the file as a ``data:`` address, not bare base64.
+            data = (
+                part.data
+                if part.data is None or part.data.startswith("data:")
+                else f"data:{part.media_type};base64,{part.data}"
+            )
+            typed.append({"type": "input_file", "filename": part.name, "file_data": data})
     if len(typed) == 1 and typed[0]["type"] == "input_text":
         return str(typed[0]["text"])
     return typed
@@ -212,6 +218,9 @@ def decode_responses(payload: Any) -> ChatResponse:
             for content in getattr(item, "content", None) or []:
                 if getattr(content, "type", None) == "output_text":
                     text += getattr(content, "text", "") or ""
+                elif getattr(content, "type", None) == "refusal":
+                    # The model declining, in its own words: an answer, not an empty one.
+                    text += getattr(content, "refusal", "") or ""
         elif kind == "function_call":
             calls.append(
                 ToolCallPart(
@@ -238,12 +247,25 @@ def decode_responses(payload: Any) -> ChatResponse:
     )
 
 
-class ResponseFailed(Exception):
-    """The stream ended in a ``response.failed`` or ``error`` event: the provider's words."""
+#: A streamed failure's ``error.code`` as the HTTP status it would have answered with, so the
+#: caller reads the same kind of failure as a refused call. Any other code is the provider's own.
+_FAILED_STATUS: dict[str, int] = {
+    "rate_limit_exceeded": 429,
+    "insufficient_quota": 429,
+    "invalid_prompt": 400,
+    "invalid_request_error": 400,
+    "context_length_exceeded": 400,
+}
 
-    def __init__(self, message: str) -> None:
+
+class ResponseFailed(Exception):
+    """The stream ended in a ``response.failed`` or ``error`` event: the provider's words, and
+    the status its code stands for."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.status = _FAILED_STATUS.get(code or "", 500)
 
 
 class ResponsesStreamDecoder:
@@ -270,7 +292,8 @@ class ResponsesStreamDecoder:
         if kind in ("response.created", "response.in_progress"):
             self._model = getattr(getattr(event, "response", None), "model", None) or self._model
             return []
-        if kind == "response.output_text.delta":
+        if kind in ("response.output_text.delta", "response.refusal.delta"):
+            # A refusal is the model's answer in its own words, not an empty one.
             delta = getattr(event, "delta", "")
             return [TextDelta(text=delta)] if delta else []
         if kind in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
@@ -315,9 +338,15 @@ class ResponsesStreamDecoder:
             return []
         if kind == "response.failed":
             error = getattr(getattr(event, "response", None), "error", None)
-            raise ResponseFailed(str(getattr(error, "message", None) or "the response failed"))
+            raise ResponseFailed(
+                str(getattr(error, "message", None) or "the response failed"),
+                getattr(error, "code", None),
+            )
         if kind == "error":
-            raise ResponseFailed(str(getattr(event, "message", None) or "the response failed"))
+            raise ResponseFailed(
+                str(getattr(event, "message", None) or "the response failed"),
+                getattr(event, "code", None),
+            )
         return []
 
     def tail(self) -> list[StreamEvent]:

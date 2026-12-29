@@ -419,11 +419,17 @@ class OpenAIChatAdapter(HttpLLMAdapter):
 
     async def _chat_completion(self, req: ChatRequest, body: dict[str, Any]) -> Any:
         """The chat call, sent once more with reasoning off when the model chose a mode nobody
-        asked for. ``None`` when the call belongs on the Responses API instead."""
+        asked for. ``None`` when the call belongs on the Responses API instead.
+
+        The model is remembered for the Responses API only when chat cannot take its tools at all:
+        refused with no value to turn reasoning off, or refused ``none`` itself. A model refused
+        only because the caller asked for a mode still takes a call that asks for none on chat."""
         try:
             return await self.guard(self._client.chat.completions.create(**body))
         except ApiError as exc:
             if self._responses_after(exc, req) and not refused_default_reasoning(exc, req):
+                if not req.reasoning:
+                    self._responses_models.add(req.model)
                 return None
             if not refused_default_reasoning(exc, req):
                 raise
@@ -433,6 +439,7 @@ class OpenAIChatAdapter(HttpLLMAdapter):
             )
         except ApiError as exc:
             if self._responses_after(exc, req):
+                self._responses_models.add(req.model)
                 return None
             raise
 
@@ -442,7 +449,6 @@ class OpenAIChatAdapter(HttpLLMAdapter):
             if payload is not None:
                 return decode_response(payload)
         answer = await self.guard(self._client.responses.create(**encode_responses_request(req)))
-        self._responses_models.add(req.model)
         return decode_responses(answer)
 
     async def _send_stream(self, req: ChatRequest) -> AsyncIterator[StreamEvent]:
@@ -480,7 +486,6 @@ class OpenAIChatAdapter(HttpLLMAdapter):
         stream = await self.guard(
             self._client.responses.create(**encode_responses_request(req), stream=True)
         )
-        self._responses_models.add(req.model)
         decoder = ResponsesStreamDecoder()
         failure: Exception | None = None
         try:
@@ -489,7 +494,9 @@ class OpenAIChatAdapter(HttpLLMAdapter):
                     yield out
         except ResponseFailed as failed:
             failure = failure_for_status(
-                500, {"error": {"message": failed.message}}, (self._credential.get_secret_value(),)
+                failed.status,
+                {"error": {"message": failed.message}},
+                (self._credential.get_secret_value(),),
             )
         except Exception as exc:
             failure = self._translate(exc)
