@@ -178,6 +178,7 @@ TURN_DRAFT_EDIT_TOOLS: frozenset[str] = frozenset(
         "agents.add_tool",
         "agents.remove_tool",
         "workflows.add_node",
+        "workflows.update_node",
         "workflows.remove_node",
         "workflows.connect_nodes",
         "workflows.disconnect",
@@ -683,12 +684,13 @@ ASSISTANT_TOOLS: dict[str, str] = {
 }
 
 #: Phase 4 (P4S-34): each workflow tool and tool step -> the one public operation it wraps. The
-#: five editing tools each send the whole changed ``graph`` to ``updateWorkflowDraft`` with
+#: six editing tools each send the whole changed ``graph`` to ``updateWorkflowDraft`` with
 #: ``If-Match``; the request tools go through the confirmation gate as the agent ones do.
 WORKFLOW_TOOLS: dict[str, str] = {
     "workflows.create": "createWorkflow",
     "workflows.get": "getWorkflow",
     "workflows.add_node": "updateWorkflowDraft",
+    "workflows.update_node": "updateWorkflowDraft",
     "workflows.remove_node": "updateWorkflowDraft",
     "workflows.connect_nodes": "updateWorkflowDraft",
     "workflows.disconnect": "updateWorkflowDraft",
@@ -789,6 +791,7 @@ SHARED_WORKFLOW_OPERATION = "updateWorkflowDraft"
 WORKFLOW_EDITING_TOOLS: frozenset[str] = frozenset(
     {
         "workflows.add_node",
+        "workflows.update_node",
         "workflows.remove_node",
         "workflows.connect_nodes",
         "workflows.disconnect",
@@ -822,6 +825,7 @@ PHASE_4_TOOLS: frozenset[str] = frozenset(
         "workflows.create",
         "workflows.get",
         "workflows.add_node",
+        "workflows.update_node",
         "workflows.remove_node",
         "workflows.connect_nodes",
         "workflows.disconnect",
@@ -1044,7 +1048,12 @@ ASSISTANT_PACKAGE_TOOLS: frozenset[str] = (SECTION_3_TOOLS | PHASE_4_TOOLS | API
 #: first definition; one of these is left out of the run's pins instead, and the run is served
 #: without it. ``recipes.find`` arrived in 0.6.0: an install whose box still carries an earlier copy
 #: keeps starting conversations, and M15 serves those runs every recipe as prompt text.
-OPTIONAL_PACKAGE_TOOLS: frozenset[str] = frozenset({"recipes.find"})
+#: ``workflows.update_node`` arrived in 0.21.8 for the same reason: without it here, an install
+#: whose box still carries an earlier copy answers ``platform.unavailable`` at the first
+#: definition and serves no conversation at all, so the assistant would stop until the box image
+#: is upgraded. Left out of that run's pins instead, the assistant keeps working and edits a step
+#: the old way, by removing it and adding it back.
+OPTIONAL_PACKAGE_TOOLS: frozenset[str] = frozenset({"recipes.find", "workflows.update_node"})
 
 #: The tools that only touch a **draft**, which is not live: editing one changes nothing a customer
 #: sees, so these **may** carry ``approval_off`` and ``safe_after_untrusted`` in an assistant
@@ -1094,7 +1103,7 @@ OPTIONAL_PACKAGE_TOOLS: frozenset[str] = frozenset({"recipes.find"})
 #: OpenAgenticFramework#457, it is open, and this entry neither closes it nor measures it.
 #:
 #: **Workflows (amended 2026-11-26, OpenAgenticFramework#508).** The same rule reaches a workflow
-#: draft: the five editing tools (``WORKFLOW_EDITING_TOOLS``) each send the changed ``graph`` to
+#: draft: the six editing tools (``WORKFLOW_EDITING_TOOLS``) each send the changed ``graph`` to
 #: ``updateWorkflowDraft`` and nothing else, and ``workflows.lock`` takes the draft's edit lock and
 #: writes no content, exactly as ``agents.lock`` does. Not here, and for the reasons the agent
 #: tools give: ``workflows.create`` (it makes a new workflow, as ``agents.create`` does, and stays
@@ -1133,6 +1142,12 @@ ASSISTANT_DRAFT_TOOLS: frozenset[str] = frozenset(
         "agents.remove_tool",
         "agents.lock",
         "workflows.add_node",
+        # Added deliberately, not by riding on WORKFLOW_EDITING_TOOLS (see the note above): it
+        # changes one node of a draft graph and nothing anyone else sees, which is the reason the
+        # other editing tools are here. Gating it per call would leave the proper tool stricter
+        # than the remove-and-add it replaces, which is not gated, so the graph would be no safer
+        # and the assistant would rebuild every edge by hand to avoid a card.
+        "workflows.update_node",
         "workflows.remove_node",
         "workflows.connect_nodes",
         "workflows.disconnect",

@@ -1061,7 +1061,7 @@ class M15AssistantSuite(ContractSuite):
         return str(made.value["id"]), int(made.value["revision"])
 
     async def test_builds_workflow_through_public_api(self, harness: M15Harness) -> None:
-        """Every workflow tool is one public M08 call with the run's credential: the five editing
+        """Every workflow tool is one public M08 call with the run's credential: the six editing
         tools each send the whole changed graph with ``If-Match`` to ``updateWorkflowDraft``,
         and what the person reads back by hand is what the assistant wrote."""
         ana, conv = await self._workflow_conversation(harness)
@@ -1076,12 +1076,15 @@ class M15AssistantSuite(ContractSuite):
         assert made["created_by"] == ana.actor.id and made["lock_holder"] == ana.actor.id
         edge = {"from_node": "hook", "from_port": "main", "to_node": "keep", "to_port": "main"}
         mapped = {**edge, "mapping": {"fields": {"score": "item.score"}}}
+        # The same node with different settings: what ``workflows.update_node`` writes in place.
+        kept = {**keep, "settings": {"source": "def run(item):\n    return item or {}\n"}}
         steps: list[tuple[str, dict[str, Any]]] = [
             ("workflows.add_node", {"nodes": [hook, keep, drop], "edges": []}),
             ("workflows.remove_node", {"nodes": [hook, keep], "edges": []}),
             ("workflows.connect_nodes", {"nodes": [hook, keep], "edges": [edge]}),
             ("workflows.set_mapping", {"nodes": [hook, keep], "edges": [mapped]}),
             ("workflows.disconnect", {"nodes": [hook, keep], "edges": []}),
+            ("workflows.update_node", {"nodes": [hook, kept], "edges": []}),
         ]
         assert {t for t, _ in steps} == WORKFLOW_EDITING_TOOLS
         for tool, changed in steps:

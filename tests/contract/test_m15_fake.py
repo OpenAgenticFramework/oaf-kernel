@@ -1407,12 +1407,13 @@ async def test_recipes_find_validates_its_input_before_use(
     assert harness.fake.workflow_calls == []
 
 
-def test_only_the_recipe_search_may_be_missing_from_a_stored_copy() -> None:
-    """OpenAgenticFramework#743: an install whose box carries an ``oaf/assistant`` before 0.6.0
-    keeps starting conversations; only ``recipes.find`` may be absent from its manifest."""
+def test_a_stored_copy_may_lack_the_recipe_search_or_the_step_update() -> None:
+    """OpenAgenticFramework#743: an install whose box carries an older ``oaf/assistant`` keeps
+    starting conversations. ``recipes.find`` arrived in 0.6.0 and ``workflows.update_node`` in
+    0.21.8; either may be absent from a stored copy's manifest, and nothing else may be."""
     from oaf_kernel.contracts.m15_assistant import OPTIONAL_PACKAGE_TOOLS
 
-    assert OPTIONAL_PACKAGE_TOOLS == frozenset({"recipes.find"})
+    assert OPTIONAL_PACKAGE_TOOLS == frozenset({"recipes.find", "workflows.update_node"})
     assert OPTIONAL_PACKAGE_TOOLS <= ASSISTANT_PACKAGE_TOOLS
 
 
@@ -1712,6 +1713,7 @@ def test_the_settings_tools_are_the_draft_tools_and_the_publish_tools() -> None:
     for tool_id in ("agents.create", "workflows.create"):
         assert tool_id not in ASSISTANT_DRAFT_TOOLS, tool_id
     assert ASSISTANT_DRAFT_TOOLS == {
+        "workflows.update_node",
         "agents.update_draft",
         "agents.add_tool",
         "agents.remove_tool",
@@ -1839,7 +1841,7 @@ async def test_the_fake_turns_approval_off_for_draft_tools_only(
 async def test_the_fake_turns_approval_off_for_workflow_draft_tools_only(
     harness: FakeAssistantHarness,
 ) -> None:
-    """The same on a workflow conversation (OpenAgenticFramework#508): the six workflow draft
+    """The same on a workflow conversation (OpenAgenticFramework#508): the seven workflow draft
     tools and ``workflows.request_publish`` (OpenAgenticFramework#529) carry ``approval_off`` and
     not ``safe_after_untrusted``; ``workflows.request_test_run`` too (#529); creating carries
     nothing."""
@@ -1853,6 +1855,7 @@ async def test_the_fake_turns_approval_off_for_workflow_draft_tools_only(
     workflow_settings = {t for t in definition.tool_settings if t.startswith("workflows.")}
     assert workflow_settings == {
         "workflows.add_node",
+        "workflows.update_node",
         "workflows.remove_node",
         "workflows.connect_nodes",
         "workflows.disconnect",
