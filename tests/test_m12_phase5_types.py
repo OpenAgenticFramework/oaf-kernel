@@ -12,7 +12,7 @@ schedule is still the one that was ruled on, so that is what is written down her
 import json
 from datetime import timedelta
 from importlib.resources import files
-from typing import get_args
+from typing import Literal, get_args, get_origin
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -87,8 +87,12 @@ class TestTheRetrySchedule:
 
     def test_it_is_not_the_six_retry_schedule_the_contract_section_still_says(self) -> None:
         # M12 section 2b reads "1 min, 5 min, 30 min, 2 h, 6 h and 24 h". That is the other
-        # record, and it lost. If the amendment lands the other way this test is the one that
-        # fails first, and it should: the schedule is not a detail to change quietly.
+        # record, and it lost.
+        #
+        # This adds no coverage the exact-schedule test above does not already give: switching to
+        # the six would fail that one too, and earlier. It is here to name the losing record, so
+        # that whoever sees the exact test fail finds out there was a second schedule and a ruling
+        # rather than assuming a typo.
         six = (
             timedelta(minutes=1),
             timedelta(minutes=5),
@@ -196,10 +200,18 @@ def _literal_values(model: type[BaseModel], field: str) -> set[str]:
     A test that retypes them is a test of two of its own literals: it passes whatever the model
     says. This one failed to notice a status added to ``WebhookDelivery`` until it read the
     annotation instead.
+
+    The origin is checked rather than only the argument count, because ``get_args`` answers for
+    any subscripted type: ``list[str]`` would have come back as ``{str}``, a set of one class
+    object, and every caller below compares against sets of strings, so the mistake would have
+    surfaced as a puzzling inequality rather than as this function saying what is wrong.
     """
     annotation = model.model_fields[field].annotation
+    if get_origin(annotation) is not Literal:
+        raise AssertionError(f"{model.__name__}.{field} is {annotation!r}, not a Literal")
     values = get_args(annotation)
-    assert values, f"{model.__name__}.{field} is not a Literal"
+    if not all(isinstance(v, str) for v in values):
+        raise AssertionError(f"{model.__name__}.{field} has non-string members: {values!r}")
     return set(values)
 
 
