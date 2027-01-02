@@ -488,16 +488,21 @@ M11:
   - test_webhook_flood_of_500_calls_starts_at_most_the_limits
 M12:
   count: 56
-  # The thirteen below arrived with glue's phase 5 write-up of M12 (#253, 1 Jan 2027). Each was
-  # searched for on 2 Jan 2027 across the sixteen OpenAgenticFramework repositories checked out
-  # on this machine, at each one's origin/main rather than its working tree, oaf-ui included
-  # after fetching it, against a control name that does resolve. None was found there.
+  # Thirteen names arrived with glue's phase 5 write-up of M12 (#253, 1 Jan 2027) and were
+  # recorded here as owed on 2 Jan 2027, after searching the sixteen OpenAgenticFramework
+  # repositories checked out on this machine at each one's origin/main, against a control name
+  # that does resolve.
   #
-  # That is the scope of the search and not more: a repository outside those sixteen, or a
-  # branch other than main, was not read. And owed means no test of that NAME, on the same terms
+  # Four of those thirteen are now written, in `M12OutboundWebhooksSuite`, and are gone from the
+  # list below: the subscribe-time refusal, one delivery per subscription however often the
+  # consumer runs, the 410 drop, and the body carrying no event data fields. They are the four the
+  # outbound-webhooks fake made reachable; the nine left need the MCP server and the OAuth flow,
+  # neither of which exists yet.
+  #
+  # The scope of the original search was that and not more: a repository outside those sixteen, or
+  # a branch other than main, was not read. And owed means no test of that NAME, on the same terms
   # as every other entry under this key, so it is not a claim about coverage: the behaviour may
-  # well be held under a different name, and this change did not go through them one by one to
-  # find out.
+  # well be held under a different name.
   #
   # They are the contract suite half of oaf-kernel#17.
   owed:
@@ -510,10 +515,6 @@ M12:
   - test_oauth_redirect_uri_mismatch_is_shown_not_redirected
   - test_oauth_requires_pkce_s256_and_refuses_plain
   - test_oauth_token_is_an_m1_session_and_dies_with_the_users_access
-  - test_one_event_produces_one_delivery_per_subscription_however_often_the_consumer_runs
-  - test_subscribing_to_an_unlisted_event_type_is_refused_at_subscribe_time
-  - test_webhook_410_drops_and_deactivates_without_retrying
-  - test_webhook_body_carries_no_event_data_fields
 M13:
   count: 60
   retracted:

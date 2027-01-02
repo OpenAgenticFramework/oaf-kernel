@@ -21,6 +21,7 @@ serves takes a tenant id: the tenant always comes from the credential.
 import asyncio
 import contextlib
 import hashlib
+import json
 import math
 import secrets
 from collections.abc import AsyncIterator, Sequence
@@ -43,9 +44,14 @@ from oaf_kernel.contracts.m12_gateway import (
     DEFAULT_RATE_LIMIT_PER_API_KEY,
     DEFAULT_RATE_LIMIT_PER_TENANT,
     RATE_LIMIT_WINDOW_SECONDS,
+    RETRY_DELAYS,
     STREAM_RECHECK_SECONDS,
+    SUBSCRIBABLE_EVENTS,
     ApiVersionInfo,
     RateDecision,
+    WebhookAttempt,
+    WebhookDelivery,
+    WebhookSubscription,
 )
 from oaf_kernel.contracts.m17_setup import Setup
 from oaf_kernel.errors import (
@@ -56,13 +62,16 @@ from oaf_kernel.errors import (
     preferred_language,
     request_id_of,
 )
+from oaf_kernel.events import Event
 from oaf_kernel.fakes.clock import FakeClock
 from oaf_kernel.ids import new_id
+from oaf_kernel.webhooks import sign_payload
 
 __all__ = [
     "STATUS",
     "FakeApiVersions",
     "FakeGateway",
+    "FakeOutboundWebhooks",
     "FakeRateLimiter",
     "FakeStreamGuard",
     "RateLimitedError",
@@ -519,3 +528,342 @@ async def _render_rate_limited(request: Request, exc: Exception) -> JSONResponse
         status_code=exc.status,
         headers={"Retry-After": str(exc.retry_after_seconds), REQUEST_ID_HEADER: request_id},
     )
+
+
+@dataclass
+class _Attempt:
+    """One send, kept because section 1 promises a row per attempt and never an update."""
+
+    no: int
+    at: datetime
+    response_code: int | None
+    error: str | None
+    outcome: Literal["delivered", "retrying", "failed", "dropped"]
+
+
+@dataclass
+class _Delivery:
+    id: str
+    subscription_id: str
+    event_type: str
+    emitter: str
+    event_id: str
+    body: dict[str, Any]
+    signature: str
+    status: Literal["queued", "sending", "delivered", "failed", "dropped"]
+    next_attempt_at: datetime | None
+    resend_of: str | None
+    created_at: datetime
+    delivered_at: datetime | None = None
+    attempts: list[_Attempt] = field(default_factory=list)
+
+
+class FakeOutboundWebhooks:
+    """Records deliveries instead of sending them, and runs the retry schedule against a clock.
+
+    Not a transport. ``advance`` is the only thing that makes an attempt happen, so a test states
+    the passage of time rather than waiting for it, and the schedule under test is
+    ``RETRY_DELAYS`` rather than whatever the machine's clock did.
+
+    The signing secret is fixed (``SIGNING_SECRET``) so a test can check a signature against
+    ``oaf_kernel.webhooks.verify_payload`` without reaching into M3.
+    """
+
+    SIGNING_SECRET = b"whsec_fake"
+
+    def __init__(self, now: datetime | None = None) -> None:
+        self._now = now or datetime(2027, 1, 1, tzinfo=UTC)
+        self._subs: dict[str, WebhookSubscription] = {}
+        # The owning tenant, kept beside the row rather than read off ``created_by``: that field
+        # names the actor who created the subscription, which is a different question and on a
+        # real row is a user id rather than a tenant id.
+        self._tenant_of: dict[str, str] = {}
+        self._deliveries: dict[str, _Delivery] = {}
+        self._fail: dict[str, int] = {}
+        self._status: dict[str, int | None] = {}
+        self._n = 0
+
+    # --- setting a test up -----------------------------------------------------------------
+
+    def subscribe(
+        self, tenant_id: str, url: str, event_types: Sequence[str]
+    ) -> WebhookSubscription:
+        """Create a subscription, refusing an unlisted event type **here** rather than at delivery.
+
+        Section 2b: a subscription that never fires is indistinguishable from a platform that
+        never delivers, so the refusal is at subscribe time and carries
+        ``webhook.event_type_unknown``.
+        """
+        if not url.startswith("https://"):
+            raise ApiError("webhook.url_invalid", status=400)
+        unknown = [t for t in event_types if t not in SUBSCRIBABLE_EVENTS]
+        if unknown:
+            raise ApiError("webhook.event_type_unknown", status=400)
+        self._n += 1
+        sub = WebhookSubscription(
+            id=f"whs_{self._n}",
+            url=url,
+            event_types=list(event_types),
+            active=True,
+            paused_by_suspension=False,
+            created_by=tenant_id,
+            created_at=self._now,
+        )
+        self._subs[sub.id] = sub
+        self._tenant_of[sub.id] = tenant_id
+        return sub
+
+    def fail_target(self, url: str, times: int, *, status: int | None = 500) -> None:
+        """Make the next ``times`` sends to ``url`` fail.
+
+        ``status`` is the response code the target answers with; ``None`` stands for a transport
+        failure, where no response arrived at all and the attempt row carries no response code.
+        """
+        self._fail[url] = times
+        self._status[url] = status
+
+    # --- the protocol ----------------------------------------------------------------------
+
+    async def deliver(self, event: Event) -> None:
+        """One delivery row per matching active subscription, then return. Sending is the job's.
+
+        Idempotent per (subscription, emitter, event id): running the consumer loop twice over the
+        same event produces the one delivery it produced the first time, which is what the
+        ``NULLS NOT DISTINCT`` uniqueness on the real table is for.
+        """
+        if event.type not in SUBSCRIBABLE_EVENTS:
+            return
+        for sub in self._subs.values():
+            if self._tenant_of.get(sub.id) != event.tenant_id:
+                continue
+            if not sub.active or sub.paused_by_suspension or event.type not in sub.event_types:
+                continue
+            if any(
+                d.subscription_id == sub.id
+                and d.event_id == event.id
+                and d.emitter == _emitter_of(event.type)
+                and d.resend_of is None
+                for d in self._deliveries.values()
+            ):
+                continue
+            self._enqueue(sub, event.type, _emitter_of(event.type), event.id, _curated(event))
+
+    async def resend(self, ctx: TenantContext, delivery_id: str) -> WebhookDelivery:
+        """A new row naming the one it repeats, same emitter, event id and body, attempts at 0.
+
+        **Known limit.** Resending the same original twice produces two rows whose
+        ``(subscription_id, emitter, event_id, resend_of)`` are identical, which the real table
+        refuses: it is unique on exactly that tuple, ``NULLS NOT DISTINCT``. This fake accepts a
+        state the database would reject.
+
+        Not fixed here on purpose. The contract gives ``resendWebhookDelivery`` one error,
+        ``webhook.delivery_not_found``, and says nothing about a repeat; refusing with a code no
+        contract names would be a published shape invented in this repository, which is the same
+        reason the m01 scope types in #17 are not here either. It needs an answer in
+        ``M12-outside-doors.md`` first: either a second resend is refused, and with which code, or
+        it chains to the latest row rather than the original.
+        """
+        old = self._deliveries.get(delivery_id)
+        if old is None or self._tenant_of.get(old.subscription_id) != ctx.tenant_id:
+            # The same answer for another tenant's delivery as for one that does not exist, so a
+            # caller cannot tell the two apart and probe for ids.
+            raise ApiError("webhook.delivery_not_found", status=404)
+        new = self._enqueue(
+            self._subs[old.subscription_id],
+            old.event_type,
+            old.emitter,
+            old.event_id,
+            old.body,
+            resend_of=old.id,
+        )
+        return self.delivery(new.id)
+
+    # --- the clock, which is what makes an attempt happen -----------------------------------
+
+    def advance(self, delta: timedelta) -> None:
+        """Move the clock and send everything that has come due, repeatedly.
+
+        A loop rather than one pass: a 24-hour jump has to run every attempt the schedule put
+        inside that window, not just the first, or the nine-attempt schedule could never be
+        exercised in a single step.
+        """
+        target = self._now + delta
+        while True:
+            due = [
+                d
+                for d in self._deliveries.values()
+                if d.status in ("queued", "sending")
+                and d.next_attempt_at is not None
+                and d.next_attempt_at <= target
+            ]
+            if not due:
+                break
+            # Ordered by the numeric suffix, not the id string: sorting "whd_10" before "whd_9"
+            # lets a later delivery's 410 deactivate the subscription before an earlier one is
+            # sent, which changes the outcome of the earlier delivery.
+            due.sort(key=lambda d: (d.next_attempt_at or target, int(d.id.rsplit("_", 1)[1])))
+            head = due[0]
+            self._now = max(self._now, head.next_attempt_at or self._now)
+            self._send(head)
+        self._now = target
+
+    # --- reading the log -------------------------------------------------------------------
+
+    def delivery(self, delivery_id: str) -> WebhookDelivery:
+        d = self._deliveries[delivery_id]
+        return WebhookDelivery(
+            id=d.id,
+            subscription_id=d.subscription_id,
+            event_type=d.event_type,
+            emitter=d.emitter,
+            event_id=d.event_id,
+            attempt_count=len(d.attempts),
+            status=d.status,
+            next_attempt_at=d.next_attempt_at,
+            resend_of=d.resend_of,
+            created_at=d.created_at,
+            delivered_at=d.delivered_at,
+        )
+
+    def deliveries(self) -> list[WebhookDelivery]:
+        return [self.delivery(i) for i in self._deliveries]
+
+    def attempts(self, delivery_id: str) -> list[WebhookAttempt]:
+        d = self._deliveries[delivery_id]
+        return [
+            WebhookAttempt(
+                id=f"wha_{d.id}_{a.no}",
+                delivery_id=d.id,
+                attempt_no=a.no,
+                started_at=a.at,
+                finished_at=a.at,
+                response_code=a.response_code,
+                error=a.error,
+                outcome=a.outcome,
+            )
+            for a in d.attempts
+        ]
+
+    def subscription(self, subscription_id: str) -> WebhookSubscription:
+        sub = self._subs.get(subscription_id)
+        if sub is None:
+            raise ApiError("webhook.not_found", status=404)
+        return sub
+
+    def subscriptions(self) -> list[WebhookSubscription]:
+        """Every stored subscription. A test needs this to say that a refusal stored nothing."""
+        return list(self._subs.values())
+
+    def sent_body(self, delivery_id: str) -> dict[str, Any]:
+        """The body as it went on the wire, for a test that checks what a subscriber can read."""
+        return dict(self._deliveries[delivery_id].body)
+
+    def signature(self, delivery_id: str) -> str:
+        return self._deliveries[delivery_id].signature
+
+    # --- internals -------------------------------------------------------------------------
+
+    def _enqueue(
+        self,
+        sub: WebhookSubscription,
+        event_type: str,
+        emitter: str,
+        event_id: str,
+        body: dict[str, Any],
+        *,
+        resend_of: str | None = None,
+    ) -> _Delivery:
+        self._n += 1
+        raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        d = _Delivery(
+            id=f"whd_{self._n}",
+            subscription_id=sub.id,
+            event_type=event_type,
+            emitter=emitter,
+            event_id=event_id,
+            body=dict(body),
+            signature=sign_payload(self.SIGNING_SECRET, raw, int(self._now.timestamp())),
+            status="queued",
+            next_attempt_at=self._now,
+            resend_of=resend_of,
+            created_at=self._now,
+        )
+        self._deliveries[d.id] = d
+        return d
+
+    def _send(self, d: _Delivery) -> None:
+        sub = self._subs[d.subscription_id]
+        no = len(d.attempts) + 1
+        if not sub.active or sub.paused_by_suspension:
+            # Checked here and not only in ``deliver``: a delivery queued while the subscription
+            # was live must not be sent after it is deactivated or the tenant is suspended, and a
+            # 410 on one delivery deactivates the subscription while others are still queued.
+            d.attempts.append(_Attempt(no, self._now, None, "subscription inactive", "dropped"))
+            d.status, d.next_attempt_at = "dropped", None
+            return
+        # Re-signed for every attempt: the signature covers ``<t>.<body>`` and a verifier refuses
+        # a timestamp more than five minutes old, so a signature minted at enqueue would be
+        # rejected by every retry after the first five minutes.
+        raw = json.dumps(d.body, sort_keys=True, separators=(",", ":")).encode()
+        d.signature = sign_payload(self.SIGNING_SECRET, raw, int(self._now.timestamp()))
+        left = self._fail.get(sub.url, 0)
+        if left > 0:
+            self._fail[sub.url] = left - 1
+            code = self._status.get(sub.url)
+            if code == 410:
+                d.attempts.append(_Attempt(no, self._now, 410, "gone", "dropped"))
+                d.status, d.next_attempt_at = "dropped", None
+                self._subs[sub.id] = sub.model_copy(update={"active": False})
+                return
+            retries_used = no - 1
+            if retries_used < len(RETRY_DELAYS):
+                d.attempts.append(_Attempt(no, self._now, code, "refused", "retrying"))
+                d.next_attempt_at = self._now + RETRY_DELAYS[retries_used]
+                d.status = "queued"
+            else:
+                d.attempts.append(_Attempt(no, self._now, code, "refused", "failed"))
+                d.status, d.next_attempt_at = "failed", None
+            return
+        d.attempts.append(_Attempt(no, self._now, 200, None, "delivered"))
+        d.status, d.next_attempt_at, d.delivered_at = "delivered", None, self._now
+
+
+def _emitter_of(event_type: str) -> str:
+    """The schema an event type came from. ``run.*`` is M9's; the rest name their own module."""
+    head = event_type.split(".", 1)[0]
+    return "m09_orchestrator" if head == "run" else head
+
+
+def _curated(event: Event) -> dict[str, Any]:
+    """Type, event id, occurred-at, tenant id and the id fields, and **no data fields**.
+
+    The suffix rule is a heuristic and is named as one here rather than patched again. A payload
+    field called ``secret_id`` whose value is a string is, by the contract's own wording, an id
+    field: nothing in this function can tell it from ``run_id``, and three successive attempts to
+    make it tell were each a narrowing of the same guess. The real discriminator is the per-event
+    list of id fields the contract owes and does not yet give, and M12 section 2b specifies a
+    reader that returns no payload body at all rather than a filter over one. Until that list
+    exists, a field ending ``_id`` that is not an id is a naming defect in the emitting module,
+    and this is where it will surface.
+
+    Section 2b: a run's output, a log line or a tool call's arguments are the tenant's and the
+    subscriber is outside the platform, so the body names the run and the subscriber fetches what
+    its own credential allows. Anything in the payload whose key does not end in ``_id`` is
+    dropped here, which is the fake's stand-in for a reader that cannot return a payload body.
+    """
+    ids = {
+        k: v
+        for k, v in event.payload.items()
+        if k.endswith("_id") and isinstance(v, str | int) and not isinstance(v, bool)
+    }
+    # The envelope is written last, so a payload field named ``tenant_id`` or ``event_id`` cannot
+    # overwrite it: a subscriber told the wrong tenant is worse than one told nothing. And the
+    # value is admitted by type as well as by name, because a key ending ``_id`` whose value is an
+    # object would otherwise pass the whole object through.
+    return {
+        **ids,
+        "type": event.type,
+        "event_id": event.id,
+        "occurred_at": event.time.isoformat(),
+        "tenant_id": event.tenant_id,
+    }

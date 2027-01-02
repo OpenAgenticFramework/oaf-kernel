@@ -19,16 +19,24 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, Protocol
 
+import pytest
 from fastapi import APIRouter, Depends
 from pydantic import SecretStr
 
-from oaf_kernel.context import TenantContext, current_context
+from oaf_kernel.context import Actor, TenantContext, current_context
 from oaf_kernel.contracts.m01_identity import COOKIE_GUARDED_OPERATIONS
-from oaf_kernel.contracts.m12_gateway import ApiVersionInfo
+from oaf_kernel.contracts.m12_gateway import (
+    RETRY_DELAYS,
+    ApiVersionInfo,
+    WebhookAttempt,
+    WebhookDelivery,
+    WebhookSubscription,
+)
 from oaf_kernel.errors import ApiError, load_messages
+from oaf_kernel.events import Event
 from oaf_kernel.openapi_rules import TENANT_NAMING_OPERATIONS
 from oaf_kernel.testing.harness import (
     REAL_ONLY,
@@ -894,3 +902,190 @@ def _breaking_variants() -> dict[str, dict[str, Any]]:
     narrowed = _released_document()
     narrowed["components"]["schemas"]["ItemIn"]["properties"]["size"] = {"type": "integer"}
     return {"removed_field": removed, "new_required_field": required, "narrowed_type": narrowed}
+
+
+class WebhookTestTarget(Protocol):
+    """What a suite needs of an ``OutboundWebhooks`` to test it, fake or real.
+
+    Deliberately small. ``fail_target`` and ``advance`` are the only two affordances that are not
+    reads: a suite has to be able to say "this endpoint refuses" and "time passed" without owning a
+    transport or a clock, and everything else it needs it can look up in the log the contract
+    already promises.
+    """
+
+    async def deliver(self, event: Event) -> None: ...
+
+    async def resend(self, ctx: TenantContext, delivery_id: str) -> WebhookDelivery: ...
+
+    def subscribe(
+        self, tenant_id: str, url: str, event_types: Sequence[str]
+    ) -> WebhookSubscription: ...
+
+    def fail_target(self, url: str, times: int, *, status: int | None = 500) -> None: ...
+
+    def subscriptions(self) -> list[WebhookSubscription]: ...
+
+    def signature(self, delivery_id: str) -> str: ...
+
+    def advance(self, delta: timedelta) -> None: ...
+
+    def delivery(self, delivery_id: str) -> WebhookDelivery: ...
+
+    def deliveries(self) -> list[WebhookDelivery]: ...
+
+    def attempts(self, delivery_id: str) -> list[WebhookAttempt]: ...
+
+    def subscription(self, subscription_id: str) -> WebhookSubscription: ...
+
+    def sent_body(self, delivery_id: str) -> dict[str, Any]: ...
+
+
+class M12WebhooksHarness(ContractHarness, Protocol):
+    webhooks: WebhookTestTarget
+
+
+def _run_event(event_id: str, tenant: str = "A", **payload: Any) -> Event:
+    return Event(
+        id=event_id,
+        tenant_id=tenant,
+        type="run.run.succeeded",
+        time=datetime(2027, 1, 1, tzinfo=UTC),
+        actor=Actor(kind="job", id="job_1"),
+        payload={"run_id": "run_1", **payload},
+    )
+
+
+@register_suite
+class M12OutboundWebhooksSuite(ContractSuite):
+    """Section 2b, outbound webhooks: what a subscriber is told and how often."""
+
+    async def test_subscribing_to_an_unlisted_event_type_is_refused_at_subscribe_time(
+        self, harness: M12WebhooksHarness
+    ) -> None:
+        """Refused when subscribing, not ignored when delivering.
+
+        The distinction is the whole reason the contract names it: a subscription that never fires
+        looks exactly like a platform that never delivers, and only one of those is the tenant's
+        mistake to fix.
+        """
+        with pytest.raises(ApiError) as caught:
+            harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.started"])
+        assert caught.value.code == "webhook.event_type_unknown"
+        assert caught.value.status == 400
+        assert harness.webhooks.deliveries() == []
+
+        ok = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+        assert ok.event_types == ["run.run.succeeded"]
+
+        # Read the store, rather than infer from a delivery that did not happen. Delivering the
+        # refused type proves nothing: an implementation that stores the row AND filters unlisted
+        # types at delivery passes that check while having persisted exactly what it refused.
+        assert [sub.id for sub in harness.webhooks.subscriptions()] == [ok.id]
+
+    async def test_one_event_produces_one_delivery_per_subscription_however_often_the_consumer_runs(
+        self, harness: M12WebhooksHarness
+    ) -> None:
+        """Two subscriptions, one event, two deliveries; and the loop run again adds none.
+
+        The real table is unique on ``(subscription_id, emitter, event_id, resend_of)`` with
+        ``NULLS NOT DISTINCT`` precisely so that a consumer loop which reads the same event twice
+        cannot double-deliver. A suite that only ran the loop once would pass without that.
+        """
+        a = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+        b = harness.webhooks.subscribe("A", "https://b.test/h", ["run.run.succeeded"])
+        event = _run_event("7")
+
+        await harness.webhooks.deliver(event)
+        first = {d.subscription_id for d in harness.webhooks.deliveries()}
+        assert first == {a.id, b.id}
+
+        await harness.webhooks.deliver(event)
+        await harness.webhooks.deliver(event)
+        assert len(harness.webhooks.deliveries()) == 2
+
+        # A different event must still fan out to both. Without this, an implementation that
+        # delivered one event per subscription ever and suppressed the rest would pass.
+        await harness.webhooks.deliver(_run_event("8"))
+        assert len(harness.webhooks.deliveries()) == 4
+        assert sorted(d.subscription_id for d in harness.webhooks.deliveries()) == sorted(
+            [a.id, a.id, b.id, b.id]
+        )
+
+    async def test_webhook_body_carries_no_event_data_fields(
+        self, harness: M12WebhooksHarness
+    ) -> None:
+        """The body names the run; it does not carry the run's output.
+
+        A subscriber is outside the platform and the run's data is the tenant's, so the body is the
+        curated payload and the subscriber fetches what its own credential allows. The planted
+        field here is one a reader that returned payload bodies would leak.
+        """
+        sub = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+        await harness.webhooks.deliver(
+            _run_event("7", output="SECRET", log_line="also secret", tool_arguments={"k": "v"})
+        )
+        # Read after the send, not while queued: an implementation that stores a curated body and
+        # transmits the original event would satisfy a check made before anything was sent.
+        harness.webhooks.advance(timedelta(0))
+        (delivery,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == sub.id]
+        assert delivery.status == "delivered"
+        body = harness.webhooks.sent_body(delivery.id)
+
+        # The whole key set, not an enumeration of forbidden names: a field leaked under a name
+        # nobody thought to forbid is exactly what a deny-list cannot see.
+        assert set(body) == {"type", "event_id", "occurred_at", "tenant_id", "run_id"}
+        assert body["type"] == "run.run.succeeded"
+        assert body["event_id"] == "7"
+        assert body["tenant_id"] == "A"
+        assert body["run_id"] == "run_1"
+        assert body["occurred_at"] == "2027-01-01T00:00:00+00:00"
+        assert "SECRET" not in json.dumps(body)
+
+    async def test_webhook_410_drops_and_deactivates_without_retrying(
+        self, harness: M12WebhooksHarness
+    ) -> None:
+        """410 is the target saying the endpoint is gone: stop, and stop the subscription too.
+
+        Checked against a 500 on an identical subscription in the same run, because a suite that
+        only asserted the 410 case would pass against an implementation that gave up on everything.
+        """
+        gone = harness.webhooks.subscribe("A", "https://gone.test/h", ["run.run.succeeded"])
+        busy = harness.webhooks.subscribe("A", "https://busy.test/h", ["run.run.succeeded"])
+        harness.webhooks.fail_target("https://gone.test/h", 99, status=410)
+        harness.webhooks.fail_target("https://busy.test/h", 99, status=500)
+
+        await harness.webhooks.deliver(_run_event("7"))
+        harness.webhooks.advance(timedelta(0))
+
+        (dropped,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == gone.id]
+        assert dropped.status == "dropped"
+        assert dropped.attempt_count == 1, "410 must not be retried"
+        assert [(a.response_code, a.outcome) for a in harness.webhooks.attempts(dropped.id)] == [
+            (410, "dropped")
+        ], "the recorded code must be the 410 it was told, not a generic one"
+        assert dropped.next_attempt_at is None, "a dropped delivery must not be scheduled again"
+        assert harness.webhooks.subscription(gone.id).active is False
+
+        # The 500 control says the implementation retries SOMETHING, so that "dropped after one
+        # attempt" is a decision about 410 rather than about every failure. Its attempt count and
+        # scheduled retry are both asserted: a delivery left queued with no attempt and no next
+        # time would otherwise satisfy a bare status check.
+        (retrying,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == busy.id]
+        assert retrying.status == "queued"
+        assert retrying.attempt_count == 1
+        assert [a.outcome for a in harness.webhooks.attempts(retrying.id)] == ["retrying"]
+        assert retrying.next_attempt_at is not None
+        assert harness.webhooks.subscription(busy.id).active is True
+
+        # The 410 stays dropped past every delay in the schedule, not just past this instant.
+        # The 500 must meanwhile go on attempting: a scheduled retry that never runs would satisfy
+        # every assertion above, and an implementation that never retries anything would pass.
+        harness.webhooks.advance(timedelta(days=2))
+        assert harness.webhooks.delivery(dropped.id).attempt_count == 1
+        assert harness.webhooks.delivery(dropped.id).status == "dropped"
+        assert harness.webhooks.delivery(retrying.id).attempt_count > 1, "a retry must happen"
+        # And the first gap is the contract's first delay, so "it retries" cannot be satisfied by
+        # an implementation that retries immediately or on a schedule of its own choosing. The
+        # whole schedule is checked against the fake; section 7 names no test for it here.
+        busy_attempts = harness.webhooks.attempts(retrying.id)
+        assert busy_attempts[1].started_at - busy_attempts[0].started_at == RETRY_DELAYS[0]
