@@ -1270,8 +1270,6 @@ class FakeIdentity:
         """
         if action in self._denied:
             return False, "auth.forbidden"
-        if self._allow_all:
-            return True, ""
         spec = self._actions.get(action)
         row = self._credentials.get(ctx.credential_hash.get_secret_value())
         # Phase 5: a key's scope narrows **every** door, so it is asked before the branches below
@@ -1298,6 +1296,13 @@ class FakeIdentity:
             and not self._scope_allows(row, spec, target, for_listing=for_listing)
         ):
             return False, "auth.forbidden"
+        # ``allow_all()`` waives the **role** rules for a fake that does not model access control.
+        # It is asked after the scope, not before: a key whose scope names three actions is a
+        # narrowing its holder asked for, and a test hook that says "do not model roles" has no
+        # business widening it. Read the other way it silently defeated every phase 5 narrowing,
+        # and ``permitted_actions`` advertised operations the key could not use.
+        if self._allow_all:
+            return True, ""
         if ctx.request_id in self._undo_contexts:
             return self._undo_allows(ctx, action, target), "auth.forbidden"
         if spec is None or row is None or not self._live(row) or row.tenant_id != ctx.tenant_id:
@@ -1999,7 +2004,14 @@ class FakeIdentity:
         family = self._families.get(token.family_id) if token else None
         # The binding first, and nothing is revoked on it: otherwise a client could present a
         # rival's spent token and take that rival's chain down through the reuse rule below.
-        if token is None or family is None or family.client_id != client_id:
+        # ``client_id is None`` is checked on its own: a first-party family also has None there,
+        # so bare equality let a caller passing no client id rotate the browser's own chain.
+        if (
+            token is None
+            or family is None
+            or family.client_id is None
+            or family.client_id != client_id
+        ):
             raise _err("auth.refresh_invalid")
         # Then reuse, which wins over expiry while the chain is within its absolute bound: reading
         # a spent token as a plain expiry would leave a stolen token's chain alive.
@@ -2042,7 +2054,7 @@ class FakeIdentity:
         credential = self._credentials.get(hashed)
         family_id = refresh.family_id if refresh else (credential.family_id if credential else None)
         family = self._families.get(family_id or "")
-        if family is not None and family.client_id == client_id:
+        if family is not None and family.client_id is not None and family.client_id == client_id:
             self._revoke_family(family)
 
     async def issue_oauth_client_session(
@@ -2576,9 +2588,12 @@ class FakeIdentity:
         caller_role = self._admin_caller(ctx, "createApiKey", {"session"})
         if expires_at is None:
             raise _err("auth.expiry_required")
+        # The scope and limit are checked before the role ceiling: the other order answers a
+        # malformed request with ``auth.role_too_high``, which tells the caller where their own
+        # ceiling is. A malformed request should be refused for being malformed.
+        self._check_scope(scope, rate_limit)
         if ROLE_ORDER.index(role) > ROLE_ORDER.index(caller_role):
             raise _err("auth.role_too_high")
-        self._check_scope(scope, rate_limit)
         key, value = self._new_api_key(
             ctx.tenant_id,
             name=name,
@@ -2782,9 +2797,6 @@ class FakeIdentity:
         {
             # Asked *about* the key by M12, not an action by it.
             "rate_limit_for",
-            # Reads of the caller's own identity, which carry no authority of their own.
-            "getCurrentUser",
-            "listMyMemberships",
             # Rotating its own value: about the credential, not an action on the product, and it
             # cannot widen anything because the new key carries the same scope and limit.
             "rotateCurrentApiKey",
@@ -2801,11 +2813,16 @@ class FakeIdentity:
     #: add a name here to document an intent: it would read as coverage and do nothing.
     CLIENT_SESSION_OPERATIONS = frozenset(
         {
-            # Reads of the signed-in person, which an MCP client needs and which grant nothing.
+            # The signed-in person, which an MCP client needs and which grants nothing.
             "getCurrentUser",
-            "listMyMemberships",
         }
     )
+    # ``listMyMemberships`` is deliberately **not** here. It lists every workspace the person
+    # belongs to, with no ``ctx.tenant_id`` filter, and a client grant is for one workspace: it
+    # would tell an MCP client which other workspaces its user is in. Both lists are pinned by
+    # ``test_every_allowlisted_operation_accepts_the_kind_it_is_listed_for``, because twice now a
+    # name has been added to one of them that the operation in question does not accept, which
+    # reads as coverage and grants nothing.
 
     def _admit(self, ctx: TenantContext, operation: str, kinds: set[str]) -> _Credential:
         """Kind check, a live row, and the first-admin exception for every other operation."""

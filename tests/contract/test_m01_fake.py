@@ -450,7 +450,11 @@ class FakeM01Harness:
         ctx = self.fake.resolve_bearer(value)
         try:
             await self.fake.authorize(ctx, action, target)
-        except Exception:
+        except ApiError:
+            # ApiError only. A bare ``except Exception`` reported a crash inside the thing under
+            # test as an ordinary refusal, so a regression showed up as ``assert False`` with no
+            # traceback instead of naming itself. (It did not hide this particular failure: the
+            # crash refuses every call, so the suite's equality assertion broke anyway.)
             return False
         return True
 

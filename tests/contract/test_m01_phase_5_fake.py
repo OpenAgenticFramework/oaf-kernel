@@ -16,7 +16,10 @@ behind an OAuth chain.
 
 from __future__ import annotations
 
+import inspect
+import re
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -31,6 +34,7 @@ from oaf_kernel.contracts.m01_identity import (
     TenantContext,
 )
 from oaf_kernel.errors import ApiError
+from oaf_kernel.fakes.m01_identity import FakeIdentity
 from oaf_kernel.testing.m01_identity import error_code
 
 from .test_m01_fake import FakeM01Harness
@@ -574,3 +578,117 @@ async def test_the_scope_is_asked_of_the_caller_not_of_each_parent_read(
 
     # The scope names run.read and nothing else. The parent read must not be asked of it.
     assert await _allows(h, key, "run.read", run)
+
+
+# --- what the third review round found ---------------------------------------------------
+
+
+def test_every_allowlisted_operation_accepts_the_kind_it_is_listed_for() -> None:
+    """Twice a name was added to one of the two allowlists that the operation does not accept.
+
+    An entry naming an operation whose ``_admit`` kinds exclude that credential kind grants
+    nothing and reads as coverage, so the next person cites it. Derived from the source rather
+    than restated, so a list and the operations it names cannot drift apart silently.
+    """
+    source = Path(inspect.getfile(FakeIdentity)).read_text()
+    calls = dict(re.findall(r'_(?:admit|kinds)\(ctx, "([a-zA-Z_]+)",? ?(\{[^}]*\})', source))
+    for kind, names in (
+        ("api_key", FakeIdentity.SCOPED_KEY_OPERATIONS),
+        ("session", FakeIdentity.CLIENT_SESSION_OPERATIONS),
+    ):
+        for name in names:
+            assert name in calls, f"{name} is allowlisted for {kind} but is not an operation"
+            assert kind in calls[name], (
+                f"{name} is allowlisted for {kind}, but it accepts {calls[name]}: "
+                "the entry grants nothing and reads as coverage"
+            )
+
+
+async def test_a_client_session_cannot_list_the_users_other_workspaces(
+    h: FakeM01Harness,
+) -> None:
+    """A client grant is for one workspace. listMyMemberships has no tenant filter, so allowing
+    it would tell an MCP client which other workspaces its user belongs to."""
+    ctx = await _owner(h)
+    await h.member("owner@example.com", "B", "owner")  # the same person, a second workspace
+    assert len(await h.fake.list_my_memberships(ctx)) == 2  # the browser sees both
+
+    tokens = await h.fake.issue_oauth_client_session(ctx, "cli_A")
+    client_ctx = h.fake.resolve_bearer(tokens.access_token)
+    assert await error_code(h.fake.list_my_memberships(client_ctx)) == "auth.forbidden"
+
+
+async def test_allow_all_waives_the_role_rules_and_not_the_scope(h: FakeM01Harness) -> None:
+    """A test hook saying "do not model roles" has no business widening a narrowing its holder
+    asked for, and permitted_actions would otherwise advertise what the key cannot use."""
+    key = await _key(h, "owner", ApiKeyScope(actions=frozenset({"run.read"})))
+    h.fake.allow_all()
+    assert await _allows(h, key, "run.read", Target(ref=WF))
+    assert not await _allows(h, key, "tenant.settings", None)
+    assert await h.fake.permitted_actions(key) == frozenset({"run.read"})
+
+
+async def test_a_malformed_scope_is_refused_before_the_role_ceiling(h: FakeM01Harness) -> None:
+    """The other order answers a malformed request with auth.role_too_high, telling the caller
+    where their own ceiling is."""
+    await h.member("adm@example.com", "A", "admin")
+    admin = await h.member_context("adm@example.com", "A")
+    assert (
+        await error_code(
+            h.fake.create_api_key(
+                admin, "k", "owner", h.now() + LATE, rate_limit=RateLimit(requests_per_minute=1201)
+            )
+        )
+        == "request.validation"
+    )
+
+
+async def test_rotation_kills_the_old_value(h: FakeM01Harness) -> None:
+    """The rotation test checked that the scope carried across; an implementation that never
+    revoked the original would have passed it with both values live."""
+    ctx = await _owner(h)
+    _, old = await h.fake.create_api_key(
+        ctx, "k", "owner", h.now() + LATE, scope=ApiKeyScope(actions=frozenset({"run.read"}))
+    )
+    next(iter(h.fake._api_keys.values())).self_rotating = True
+    old_ctx = h.fake.resolve_bearer(old)
+    _, new = await h.fake.rotate_current_api_key(old_ctx)
+    with pytest.raises(ApiError) as dead:
+        h.fake.resolve_bearer(old)  # the original value is dead
+    assert dead.value.code == "auth.unauthenticated"
+    # and the replacement still carries the scope, read off the credential rather than the view
+    assert await _allows(h, h.fake.resolve_bearer(new), "run.read", Target(ref=WF))
+    assert not await _allows(h, h.fake.resolve_bearer(new), "tenant.settings", None)
+
+
+async def test_the_parent_share_is_what_permits_it_negative_control(h: FakeM01Harness) -> None:
+    """Control for the parent-read test: an implementation that permitted parent reads
+    unconditionally would pass it. Identical setup, without the share."""
+    owner = await _owner(h)
+    run = Target(ref=TargetRef(kind="run", id="run_one"), parents=(WF,))
+    await h.fake.register_resource(owner, WF)
+    _, value = await h.fake.create_api_key(
+        owner,
+        "k",
+        "builder",
+        h.now() + LATE,
+        scope=ApiKeyScope(actions=frozenset({"run.read"})),
+    )
+    key = h.fake.resolve_bearer(value)
+    assert not await _allows(h, key, "run.read", run)  # no share: refused
+
+
+async def test_no_client_id_does_not_match_a_first_party_family(h: FakeM01Harness) -> None:
+    """A first-party family also carries ``client_id is None``, so bare equality let a caller
+    passing no client id rotate or revoke the browser's own chain through the OAuth endpoints."""
+    await h.member("owner@example.com", "A", "owner")
+    session = await h.login("owner@example.com", "A")
+    # the browser's own refresh token, presented to the OAuth endpoint with no client id
+    assert (
+        await error_code(
+            h.fake.refresh_oauth_client_session(None, session.refresh_token)  # type: ignore[arg-type]
+        )
+        == "auth.refresh_invalid"
+    )
+    # and it is still usable at the endpoint it belongs to: nothing was rotated or revoked
+    assert (await h.fake.refresh_session(session.refresh_token)).access_token
