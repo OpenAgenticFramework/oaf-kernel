@@ -488,12 +488,17 @@ M11:
   - test_webhook_flood_of_500_calls_starts_at_most_the_limits
 M12:
   count: 56
-  # The thirteen below arrived with glue's phase 5 write-up of M12 (#253, 1 Jan 2027) and were
-  # read across all sixteen cloned repositories at origin/main on 2 Jan 2027, oaf-ui included
-  # after fetching it, against a control name that resolves. They are owed on the same terms as
-  # every other entry under that key: no test of that name exists anywhere, and nobody has
-  # checked one by one whether the behaviour is held under a different name. They are the suite
-  # half of oaf-kernel#17.
+  # The thirteen below arrived with glue's phase 5 write-up of M12 (#253, 1 Jan 2027). Each was
+  # searched for on 2 Jan 2027 across the sixteen OpenAgenticFramework repositories checked out
+  # on this machine, at each one's origin/main rather than its working tree, oaf-ui included
+  # after fetching it, against a control name that does resolve. None was found there.
+  #
+  # That is the scope of the search and not more: a repository outside those sixteen, or a
+  # branch other than main, was not read. And owed means no test of that NAME, on the same terms
+  # as every other entry under this key, so it is not a claim about coverage: the behaviour may
+  # well be held under a different name, and nobody has gone through them one by one.
+  #
+  # They are the contract suite half of oaf-kernel#17.
   owed:
   - test_delivery_job_credential_reaches_one_delivery_and_one_secret
   - test_mcp_protocol_version_mismatch_is_refused_not_downgraded
