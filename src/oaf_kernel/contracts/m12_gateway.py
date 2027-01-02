@@ -144,7 +144,7 @@ SUBSCRIBABLE_EVENTS: frozenset[str] = frozenset(
 # glue's own ``docs/overview/decisions.md`` row for P5-1b, ``oaf-api``'s SPEC, and the design comment
 # on oaf-kernel#17. Ruled 2027-01-02 in favour of these nine; the contract is being amended to match
 # rather than this file diverging from it quietly. If the amendment lands the other way, this tuple
-# is what changes, and ``test_retry_delays_match_the_ruling`` is where it is written down.
+# is what changes, and ``TestTheRetrySchedule`` is where it is written down.
 RETRY_DELAYS: tuple[timedelta, ...] = (
     timedelta(seconds=30),
     timedelta(minutes=2),

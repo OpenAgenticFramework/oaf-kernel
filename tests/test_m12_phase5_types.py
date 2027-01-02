@@ -9,10 +9,13 @@ suites that build one; what mypy cannot tell you is that the *set* is still five
 schedule is still the one that was ruled on, so that is what is written down here.
 """
 
+import json
 from datetime import timedelta
+from importlib.resources import files
+from typing import get_args
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from oaf_kernel.contracts.m12_gateway import (
     RETRY_DELAYS,
@@ -101,9 +104,11 @@ class TestTheRetrySchedule:
         assert list(RETRY_DELAYS) == sorted(RETRY_DELAYS)
         assert len(set(RETRY_DELAYS)) == len(RETRY_DELAYS)
 
-    def test_the_last_attempt_is_about_a_day_out(self) -> None:
-        total = sum(RETRY_DELAYS, timedelta())
-        assert timedelta(hours=22) < total < timedelta(hours=24)
+    def test_the_last_attempt_is_a_known_distance_out(self) -> None:
+        # Exact, not a window. A window wide enough to read as "about a day" is wide enough to
+        # swallow a changed delay: with 22 h < total < 24 h, raising the second delay from two
+        # minutes to sixty still passed.
+        assert sum(RETRY_DELAYS, timedelta()) == timedelta(hours=22, minutes=42, seconds=30)
 
 
 class TestTheDeliveryStatuses:
@@ -185,12 +190,27 @@ class TestTheAttemptOutcomes:
             )
 
 
+def _literal_values(model: type[BaseModel], field: str) -> set[str]:
+    """The strings a ``Literal`` field admits, read off the model rather than retyped.
+
+    A test that retypes them is a test of two of its own literals: it passes whatever the model
+    says. This one failed to notice a status added to ``WebhookDelivery`` until it read the
+    annotation instead.
+    """
+    annotation = model.model_fields[field].annotation
+    values = get_args(annotation)
+    assert values, f"{model.__name__}.{field} is not a Literal"
+    return set(values)
+
+
 class TestTheTwoVocabulariesDoNotOverlapByAccident:
     def test_a_delivery_status_and_an_attempt_outcome_are_different_sets(self) -> None:
-        # They share three words and differ on two each way, which is why a test that only
-        # checked one of them would pass while the other was wrong.
-        statuses = {"queued", "sending", "delivered", "failed", "dropped"}
-        outcomes = {"delivered", "retrying", "failed", "dropped"}
+        # Three words in common, two that are a delivery's alone and one an attempt's alone, so a
+        # test checking only one of the two sets would pass while the other was wrong. Both are
+        # read off the models: see _literal_values.
+        statuses = _literal_values(WebhookDelivery, "status")
+        outcomes = _literal_values(WebhookAttempt, "outcome")
+        assert statuses & outcomes == {"delivered", "failed", "dropped"}
         assert statuses - outcomes == {"queued", "sending"}
         assert outcomes - statuses == {"retrying"}
 
@@ -206,6 +226,22 @@ class TestTheMcpTypes:
             effect="read",
         )
         assert t.effect == "read"
+
+    def test_write_act_is_the_other_word_and_is_usable(self) -> None:
+        # Exercised because the refusal test alone would pass with write_act deleted from the
+        # Literal, leaving no write-capable tool constructible.
+        t = McpTool(
+            name="createRun",
+            title="Create a run",
+            description="",
+            input_schema={"type": "object"},
+            operation_id="createRun",
+            effect="write_act",
+        )
+        assert t.effect == "write_act"
+
+    def test_the_effect_vocabulary_is_exactly_two_words(self) -> None:
+        assert _literal_values(McpTool, "effect") == {"read", "write_act"}
 
     def test_a_third_effect_is_refused(self) -> None:
         # One vocabulary covers both MCP sides, so "write" on its own is not one of the words.
@@ -226,10 +262,12 @@ class TestTheMcpTypes:
 
 
 class TestTheSubscriptionShape:
-    def test_a_tenant_cannot_be_trusted_to_clear_its_own_pause(self) -> None:
-        # The field exists and carries the suspension separately from `active`, because the
-        # contract says the tenant sets one and never the other. That the two are distinct
-        # fields is the whole mechanism; a single `active` flag could not express it.
+    def test_the_pause_is_a_field_of_its_own_and_not_a_shade_of_active(self) -> None:
+        # Named for what it checks. The contract's rule is that a tenant sets `active` and never
+        # `paused_by_suspension`, and that rule is enforced where the write happens, not here: this
+        # model is mutable like every other in the file, and assigning either field from Python
+        # succeeds. What the model does carry is the distinction, which a single `active` flag
+        # could not express, and that is what is asserted.
         s = WebhookSubscription(
             id="whs_1",
             url="https://example.test/hook",
@@ -242,3 +280,54 @@ class TestTheSubscriptionShape:
         assert (s.active, s.paused_by_suspension) == (True, True)
         assert "paused_by_suspension" in WebhookSubscription.model_fields
         assert "active" in WebhookSubscription.model_fields
+
+
+class TestWhatTheseModelsDeliberatelyDoNotEnforce:
+    """Two constraints the contract states and this file does not check. Written down so the gap
+    is a decision somebody can disagree with rather than something nobody noticed.
+
+    Both are enforced where the write happens, with the error codes the contract names, and both
+    would be the wrong shape here. ``webhook.url_invalid`` and ``webhook.event_type_unknown`` are
+    400s with message keys; a ``ValidationError`` raised inside the model is neither, so the API
+    would have to check first anyway to answer with the code the contract promises. And these
+    models are read back from stored rows as well as built for new ones: a row written while the
+    rule was one thing must still parse once the rule is another, or a subscription becomes
+    unreadable rather than invalid.
+
+    If a later change does enforce either of them here, these tests fail, which is the point: the
+    reasoning above is what the failure sends somebody to read.
+    """
+
+    def test_an_unsubscribable_event_type_is_not_refused_by_the_model(self) -> None:
+        s = WebhookSubscription(
+            id="whs_1",
+            url="https://example.test/hook",
+            event_types=["run.run.started"],  # not in SUBSCRIBABLE_EVENTS
+            active=True,
+            paused_by_suspension=False,
+            created_by="usr_1",
+            created_at="2027-01-02T00:00:00Z",  # type: ignore[arg-type]
+        )
+        assert s.event_types == ["run.run.started"]
+        assert "run.run.started" not in SUBSCRIBABLE_EVENTS
+
+    def test_a_plain_http_url_is_not_refused_by_the_model(self) -> None:
+        s = WebhookSubscription(
+            id="whs_1",
+            url="http://example.test/hook",  # the contract says https only
+            event_types=["run.run.succeeded"],
+            active=True,
+            paused_by_suspension=False,
+            created_by="usr_1",
+            created_at="2027-01-02T00:00:00Z",  # type: ignore[arg-type]
+        )
+        assert s.url.startswith("http://")
+
+    def test_the_two_message_keys_that_do_the_refusing_exist(self) -> None:
+        # The gap above is only acceptable because these are real. If a key is missing, the
+        # refusal the docstring points at cannot be worded, and the gap becomes a silent pass.
+        messages = json.loads(
+            (files("oaf_kernel.messages") / "en.json").read_text(encoding="utf-8")
+        )
+        assert "webhook.url_invalid" in messages
+        assert "webhook.event_type_unknown" in messages
