@@ -1060,7 +1060,9 @@ class M12OutboundWebhooksSuite(ContractSuite):
         (dropped,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == gone.id]
         assert dropped.status == "dropped"
         assert dropped.attempt_count == 1, "410 must not be retried"
-        assert [a.outcome for a in harness.webhooks.attempts(dropped.id)] == ["dropped"]
+        assert [(a.response_code, a.outcome) for a in harness.webhooks.attempts(dropped.id)] == [
+            (410, "dropped")
+        ], "the recorded code must be the 410 it was told, not a generic one"
         assert dropped.next_attempt_at is None, "a dropped delivery must not be scheduled again"
         assert harness.webhooks.subscription(gone.id).active is False
 

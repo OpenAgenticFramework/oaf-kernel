@@ -140,15 +140,20 @@ def test_the_fake_signs_with_something_verify_payload_accepts(
             )
         )
     )
+    # Advanced first, so the signature checked is the one the SEND produced. Read while still
+    # queued it is the enqueue signature, and a sending path that signed wrongly would pass.
+    harness.webhooks.advance(timedelta(0))
     (delivery,) = harness.webhooks.deliveries()
+    assert delivery.status == "delivered"
     raw = json.dumps(
         harness.webhooks.sent_body(delivery.id), sort_keys=True, separators=(",", ":")
     ).encode()
+    (attempt,) = harness.webhooks.attempts(delivery.id)
     verify_payload(
         FakeOutboundWebhooks.SIGNING_SECRET,
         raw,
         harness.webhooks.signature(delivery.id),
-        int(datetime(2027, 1, 1, tzinfo=UTC).timestamp()),
+        int(attempt.started_at.timestamp()),
     )
 
 

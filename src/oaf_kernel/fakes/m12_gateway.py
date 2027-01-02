@@ -649,7 +649,20 @@ class FakeOutboundWebhooks:
             self._enqueue(sub, event.type, _emitter_of(event.type), event.id, _curated(event))
 
     async def resend(self, ctx: TenantContext, delivery_id: str) -> WebhookDelivery:
-        """A new row naming the one it repeats, same emitter, event id and body, attempts at 0."""
+        """A new row naming the one it repeats, same emitter, event id and body, attempts at 0.
+
+        **Known limit.** Resending the same original twice produces two rows whose
+        ``(subscription_id, emitter, event_id, resend_of)`` are identical, which the real table
+        refuses: it is unique on exactly that tuple, ``NULLS NOT DISTINCT``. This fake accepts a
+        state the database would reject.
+
+        Not fixed here on purpose. The contract gives ``resendWebhookDelivery`` one error,
+        ``webhook.delivery_not_found``, and says nothing about a repeat; refusing with a code no
+        contract names would be a published shape invented in this repository, which is the same
+        reason the m01 scope types in #17 are not here either. It needs an answer in
+        ``M12-outside-doors.md`` first: either a second resend is refused, and with which code, or
+        it chains to the latest row rather than the original.
+        """
         old = self._deliveries.get(delivery_id)
         if old is None or self._tenant_of.get(old.subscription_id) != ctx.tenant_id:
             # The same answer for another tenant's delivery as for one that does not exist, so a
