@@ -43,12 +43,14 @@ from oaf_kernel.contracts.m01_identity import (
     RUN_WORKFLOWS_TARGETLESS_OPERATIONS,
     UNBOUND,
     ActionSpec,
+    ApiKeyScope,
     AuthHealth,
     BrokerBinding,
     BrokerGrant,
     BuyerApiKey,
     FirstAdmin,
     MemberContact,
+    OAuthClientTokens,
     OperationReads,
     OperatorRecovery,
     RateLimit,
@@ -327,6 +329,16 @@ class _Family:
     second_factor_at: datetime | None
     last_tenant_id: str
     revoked: bool = False
+    client_id: str | None = None  # phase 5: set on an MCP OAuth client's chain
+    second_factor_satisfied: bool = False
+    """Phase 5: the tenant's two-factor **policy** was met, separately from ``second_factor_at``.
+
+    The two facts had been one field and they are not the same question. ``second_factor_at``
+    records *when*, and ``require_operator`` reads it as step-up recency, so a client chain must
+    not carry it. But ``_check_target_factor`` reads the same field to ask whether the policy was
+    met at all -- so leaving it None made a client chain in a two-factor tenant **unable to ever
+    refresh**, which is the state such an install spends its whole life in.
+    """
 
 
 @dataclass
@@ -410,6 +422,8 @@ class _ApiKey:
     self_rotating: bool = False
     rotated_from: str | None = None
     issued_to_publisher: bool = False
+    scope: ApiKeyScope | None = None  # phase 5
+    rate_limit: RateLimit | None = None  # phase 5
 
 
 @dataclass
@@ -551,6 +565,8 @@ class ApiKeyView:
     role: Role
     expires_at: datetime
     revoked: bool
+    scope: ApiKeyScope | None = None  # phase 5
+    rate_limit: RateLimit | None = None  # phase 5
 
 
 @dataclass(frozen=True)
@@ -1237,15 +1253,58 @@ class FakeIdentity:
         ]:
             del self._shares[share_id]
 
-    def _decide(self, ctx: TenantContext, action: str, target: Target | None) -> tuple[bool, str]:
+    def _decide(
+        self,
+        ctx: TenantContext,
+        action: str,
+        target: Target | None,
+        *,
+        for_listing: bool = False,
+    ) -> tuple[bool, str]:
+        """``for_listing`` asks the operations question rather than the authorization one: the
+        scope's ``actions`` apply and its ``targets`` do not. Only ``permitted_actions`` sets it.
+
+        Without it the two questions collide on exactly one input. A listing asks with no target,
+        and a scope with ``targets`` refuses a **targeted** action presented without one -- so the
+        listing would silently become target-filtered, which the contract says it is not.
+        """
         if action in self._denied:
             return False, "auth.forbidden"
+        spec = self._actions.get(action)
+        row = self._credentials.get(ctx.credential_hash.get_secret_value())
+        # Phase 5: a key's scope narrows **every** door, so it is asked before the branches below
+        # rather than only on the session/api_key path. No reachable bypass is being closed here:
+        # ``on_behalf_of_undo_context`` refuses anything but a ``session``, and a session carries no
+        # scope, so the undo branch cannot be entered by a scoped key today. It is placed here so
+        # that a future kind reaching that branch is narrowed by construction instead of by
+        # somebody remembering.
+        #
+        # It is judged here rather than inside ``_steps_2_to_4`` because the sharing step re-enters
+        # that method for each parent read, and a scope names the actions the *caller* may attempt:
+        # re-applying it to ``<parent>.read`` would ask a "run workflow X only" scope to contain
+        # ``workflow.read``, which it has no reason to.
+        #
+        # Pinned by ``test_the_scope_is_asked_of_the_caller_not_of_each_parent_read``: moving the
+        # check into ``_steps_2_to_4`` fails it by name. It was written down as owed for a while
+        # first, because reaching the parent read needs a ``shareable`` action below admin on a
+        # target with parents *and* a share that would otherwise permit it, and two attempts at
+        # the setup were refused for unrelated reasons -- an unscoped control refused the same
+        # way each time, which is what said the test was wrong rather than the placement.
+        if (
+            spec is not None
+            and row is not None
+            and not self._scope_allows(row, spec, target, for_listing=for_listing)
+        ):
+            return False, "auth.forbidden"
+        # ``allow_all()`` waives the **role** rules for a fake that does not model access control.
+        # It is asked after the scope, not before: a key whose scope names three actions is a
+        # narrowing its holder asked for, and a test hook that says "do not model roles" has no
+        # business widening it. Read the other way it silently defeated every phase 5 narrowing,
+        # and ``permitted_actions`` advertised operations the key could not use.
         if self._allow_all:
             return True, ""
         if ctx.request_id in self._undo_contexts:
             return self._undo_allows(ctx, action, target), "auth.forbidden"
-        spec = self._actions.get(action)
-        row = self._credentials.get(ctx.credential_hash.get_secret_value())
         if spec is None or row is None or not self._live(row) or row.tenant_id != ctx.tenant_id:
             return False, "auth.forbidden"
         if row.kind == "session" and self._enrolment_only(row.subject_id):
@@ -1376,6 +1435,44 @@ class FakeIdentity:
             )
         return self._may_use(row, tenant_id, target.ref, spec.name)
         # Step 5: the operator is not a tenant role; nothing above reads it.
+
+    def _scope_allows(
+        self,
+        row: _Credential,
+        spec: ActionSpec,
+        target: Target | None,
+        *,
+        for_listing: bool = False,
+    ) -> bool:
+        """Phase 5: ``allowed = role ∩ scope``, never wider (contract section 2, step 2).
+
+        Only an ``api_key`` carries a scope; every other kind is unaffected. ``targets`` constrains
+        the actions that take a target and only those, so an action called with no ``Target`` is
+        governed by ``actions`` alone — a rule that refused such actions under a non-empty
+        ``targets`` made scopes that could never do anything and was withdrawn before it shipped
+        (glue#258).
+        """
+        if row.kind != "api_key":
+            return True
+        key = self._api_keys.get(row.subject_id)
+        scope = key.scope if key is not None else None
+        if scope is None:
+            return True
+        if spec.name not in scope.actions:
+            return False
+        if scope.targets is None or for_listing:
+            return True
+        if target is None:
+            # A **targeted** action presented without its target is refused, or a caller defeats the
+            # restriction by omitting it. One declared workspace-level is governed by ``actions``
+            # alone. ``None`` is undeclared and refused: the module has not said, and guessing
+            # "workspace-level" is the guess that widens.
+            return spec.targeted is False
+        # A target that is here is checked, whatever the action declared. ``targeted`` decides only
+        # what a *missing* target means: reading it the other way round fails **open**, and since
+        # it defaults to ``False`` that would be every action of every module that has not declared
+        # one -- the scope's ``targets`` silently ignored on exactly the calls it is written for.
+        return target.ref in scope.targets or any(p in scope.targets for p in target.parents)
 
     def _may_read_parent(self, row: _Credential, tenant_id: str, parent: TargetRef) -> bool:
         """ "May read" a parent: ``authorize`` allows ``<parent kind>.read`` on it, by the same
@@ -1868,8 +1965,136 @@ class FakeIdentity:
         if binding is not None and binding.answered:
             raise _err("auth.forbidden")
 
-    async def issue_oauth_client_session(self, ctx: TenantContext, client_id: str) -> SecretStr:
-        raise NotImplementedError("phase 5")
+    async def permitted_actions(self, ctx: TenantContext) -> frozenset[str]:
+        """Phase 5: role ∩ scope, with the kind rules and a suspended tenant applied, and targets
+        and shares ignored.
+
+        **Not an authorization decision.** An action in this set may still be refused by
+        ``authorize`` on the target or the sharing rules, so the set promises the operation is
+        reachable, not that any target for it exists today.
+        """
+        self._maybe_fail("permitted_actions")
+        row = self._credentials.get(ctx.credential_hash.get_secret_value())
+        if row is None or not self._live(row) or row.tenant_id != ctx.tenant_id:
+            return frozenset()
+        out: set[str] = set()
+        for name in self._actions:
+            # Every step ``authorize`` takes that does not need another module's rows. A target of
+            # ``None`` is what makes this a question about operations: the sharing step returns
+            # early on it, so shares are ignored without being special-cased here.
+            allowed, _ = self._decide(ctx, name, None, for_listing=True)
+            if allowed:
+                out.add(name)
+        return frozenset(out)
+
+    async def refresh_oauth_client_session(
+        self, client_id: str, refresh_token: SecretStr
+    ) -> OAuthClientTokens:
+        """Phase 5: a new access token, rotating the refresh token. No context: the token is the
+        authority.
+
+        The order of the refusals is the contract's, and it matters because one of these codes
+        revokes a chain. There is no grace window here, unlike ``refresh_session``: that exists for
+        a browser racing its own tabs, and an MCP client refreshing twice is the reuse this is
+        meant to catch.
+        """
+        self._maybe_fail("refresh_oauth_client_session")
+        now = self.now()
+        token = self._refresh.get(hash_token(refresh_token.get_secret_value()))
+        family = self._families.get(token.family_id) if token else None
+        # The binding first, and nothing is revoked on it: otherwise a client could present a
+        # rival's spent token and take that rival's chain down through the reuse rule below.
+        # ``client_id is None`` is checked on its own: a first-party family also has None there,
+        # so bare equality let a caller passing no client id rotate the browser's own chain.
+        if (
+            token is None
+            or family is None
+            or family.client_id is None
+            or family.client_id != client_id
+        ):
+            raise _err("auth.refresh_invalid")
+        # Then reuse, which wins over expiry while the chain is within its absolute bound: reading
+        # a spent token as a plain expiry would leave a stolen token's chain alive.
+        if token.superseded_at is not None and now - family.created_at <= REFRESH_ABSOLUTE:
+            self._revoke_family(family)
+            raise _err("auth.refresh_reused")
+        # A revoked chain, an expiry, or a user who has since lost the workspace: nothing to
+        # punish, the session simply cannot be issued.
+        if (
+            family.revoked
+            or now - token.issued_at > REFRESH_IDLE
+            or now - family.created_at > REFRESH_ABSOLUTE
+            or self._membership(family.user_id, family.last_tenant_id) is None
+        ):
+            raise _err("auth.refresh_invalid")
+        # The tenant's second-factor rule applies on refresh as it does to an ordinary session:
+        # a long-lived client chain must not outlive a requirement the tenant turned on.
+        self._check_target_factor(family, family.last_tenant_id)
+        access, expires_at = self._mint_session(family, family.last_tenant_id)
+        token.superseded_at = now
+        return OAuthClientTokens(
+            access_token=access,
+            refresh_token=self._new_refresh(family),
+            expires_in=int((expires_at - now).total_seconds()),
+        )
+
+    async def revoke_oauth_client_session(self, client_id: str, token: SecretStr) -> None:
+        """Phase 5: RFC 7009. Unknown, already-revoked and other clients' tokens all return
+        normally — a 404 would say which tokens exist, and whose.
+
+        An **expired** access token still revokes its chain: its row is kept for the chain's life,
+        so treating it as unknown would make "a client that revokes its access token cannot refresh
+        its way back in" false for any client that logs out more than fifteen minutes after its
+        last refresh.
+        """
+        self._maybe_fail("revoke_oauth_client_session")
+        value = token.get_secret_value()
+        hashed = hash_token(value)
+        refresh = self._refresh.get(hashed)
+        credential = self._credentials.get(hashed)
+        family_id = refresh.family_id if refresh else (credential.family_id if credential else None)
+        family = self._families.get(family_id or "")
+        if family is not None and family.client_id is not None and family.client_id == client_id:
+            self._revoke_family(family)
+
+    async def issue_oauth_client_session(
+        self, ctx: TenantContext, client_id: str
+    ) -> OAuthClientTokens:
+        """Phase 5: a `session` for ctx's user bound to the OAuth client.
+
+        The chain is an ordinary session family with a ``client_id`` on it, so M1's own revocation
+        reaches it: ``logout_everywhere`` kills it with the rest, which is what a user pressing
+        that button means.
+        """
+        self._maybe_fail("issue_oauth_client_session")
+        row = self._admit(ctx, "issue_oauth_client_session", {"session"})
+        signed_in = self._families.get(row.family_id or "")
+        # Only a first-party sign-in authorizes a client: a session already minted *for* a client
+        # cannot mint another client's chain, or client A turns its grant into client B's.
+        if signed_in is None or signed_in.client_id is not None:
+            raise _err("auth.forbidden")
+        # The tenant's second-factor rule is the sign-in's, not a fresh one: issuing through OAuth
+        # must not launder a session past a requirement the browser had to satisfy.
+        self._check_target_factor(signed_in, ctx.tenant_id)
+        family = self._new_family(row.subject_id, ctx.tenant_id, "oauth", second_factor=False)
+        family.client_id = client_id
+        family.auth_time = signed_in.auth_time
+        family.auth_method = signed_in.auth_method
+        # ``second_factor_at`` is deliberately NOT copied: it records *when*, and
+        # ``require_operator`` reads it as step-up recency, so copying it would hand a long-lived
+        # client chain a step-up the browser earned for as long as the chain lives. What the chain
+        # does inherit is that the tenant's **policy** was met, which is a different question and
+        # the one ``_check_target_factor`` asks -- without it a chain in a two-factor tenant could
+        # never refresh at all.
+        family.second_factor_satisfied = (
+            signed_in.second_factor_at is not None or signed_in.second_factor_satisfied
+        )
+        access, expires_at = self._mint_session(family, ctx.tenant_id)
+        return OAuthClientTokens(
+            access_token=access,
+            refresh_token=self._new_refresh(family),
+            expires_in=int((expires_at - self.now()).total_seconds()),
+        )
 
     # --- Directory ----------------------------------------------------------------------------
 
@@ -1897,9 +2122,11 @@ class FakeIdentity:
         ]
 
     async def rate_limit_for(self, ctx: TenantContext) -> RateLimit | None:
+        """The key's own per-minute limit, or ``None`` for M12's default (phase 5)."""
         self._maybe_fail("rate_limit_for")
-        self._kinds(ctx, {"api_key"})
-        return None  # per-key limits are phase 5: M12's default applies
+        row = self._admit(ctx, "rate_limit_for", {"api_key"})
+        key = self._api_keys.get(row.subject_id)
+        return key.rate_limit if key is not None else None
 
     async def require_operator(
         self, ctx: TenantContext, *, recent_second_factor: bool = True
@@ -2069,6 +2296,11 @@ class FakeIdentity:
         token = self._refresh.get(hash_token(refresh_token.get_secret_value()))
         family = self._families.get(token.family_id) if token else None
         if token is None or family is None or family.revoked:
+            raise _err("auth.refresh_invalid")
+        # Phase 5: an MCP client's chain carries a ``client_id`` and is refused here. It lives in
+        # the session estate so that M1's revocation reaches it, which is not the same as being
+        # usable at the browser's own endpoints. Nothing is revoked: the chain is not at fault.
+        if family.client_id is not None:
             raise _err("auth.refresh_invalid")
         if now - token.issued_at > REFRESH_IDLE or now - family.created_at > REFRESH_ABSOLUTE:
             raise _err("auth.refresh_invalid")
@@ -2343,19 +2575,61 @@ class FakeIdentity:
     # --- public operations: API keys ----------------------------------------------------------
 
     async def create_api_key(
-        self, ctx: TenantContext, name: str, role: Role, expires_at: datetime | None
+        self,
+        ctx: TenantContext,
+        name: str,
+        role: Role,
+        expires_at: datetime | None,
+        scope: ApiKeyScope | None = None,
+        rate_limit: RateLimit | None = None,
     ) -> tuple[ApiKeyView, SecretStr]:
         """The value is returned here only, once."""
         self._maybe_fail("createApiKey")
         caller_role = self._admin_caller(ctx, "createApiKey", {"session"})
         if expires_at is None:
             raise _err("auth.expiry_required")
+        # The scope and limit are checked before the role ceiling: the other order answers a
+        # malformed request with ``auth.role_too_high``, which tells the caller where their own
+        # ceiling is. A malformed request should be refused for being malformed.
+        self._check_scope(scope, rate_limit)
         if ROLE_ORDER.index(role) > ROLE_ORDER.index(caller_role):
             raise _err("auth.role_too_high")
         key, value = self._new_api_key(
-            ctx.tenant_id, name=name, role=role, expires_at=expires_at, created_by=ctx.actor.id
+            ctx.tenant_id,
+            name=name,
+            role=role,
+            expires_at=expires_at,
+            created_by=ctx.actor.id,
+            scope=scope,
+            rate_limit=rate_limit,
         )
         return self._key_view(key), value
+
+    def _check_scope(self, scope: ApiKeyScope | None, rate_limit: RateLimit | None) -> None:
+        """Phase 5 refusals at creation (contract section 8, amended 2027-01-01, oaf-kernel#17).
+
+        ``auth.scope_invalid`` is for a name that does not exist: an action no module declares, or
+        a target of an unknown kind. **Not** a well-formed id of a real kind that happens to name
+        nothing — M1 holds no other module's data and cannot tell a live ``wf_…`` from a deleted
+        one without asking every module on every key creation.
+
+        An empty ``actions`` or ``targets`` set admits nothing and is refused, but with
+        ``request.validation``: every name in such a scope may be real, and a code whose message
+        denies a name's existence is the wrong answer for a scope that named nothing at all. Where
+        a scope earns both codes, ``request.validation`` wins — the request is malformed before its
+        contents are worth judging.
+        """
+        if rate_limit is not None and not 1 <= rate_limit.requests_per_minute <= 1200:
+            raise _err("request.validation")
+        if scope is None:
+            return
+        if not scope.actions or (scope.targets is not None and not scope.targets):
+            raise _err("request.validation")
+        if any(a not in self._actions for a in scope.actions):
+            raise _err("auth.scope_invalid")
+        kinds = {a.split(".", 1)[0] for a in self._actions}
+        if any(t.kind not in kinds for t in scope.targets or ()):
+            raise _err("auth.scope_invalid")
 
     async def list_api_keys(self, ctx: TenantContext) -> list[ApiKeyView]:
         self._maybe_fail("listApiKeys")
@@ -2397,6 +2671,10 @@ class FakeIdentity:
             created_by=old.created_by,
             self_rotating=True,
             issued_to_publisher=old.issued_to_publisher,
+            # A rotation must not widen the key: without these the new value would carry the role
+            # with no scope and no limit, which is the whole role.
+            scope=old.scope,
+            rate_limit=old.rate_limit,
         )
         key.rotated_from = old.id
         self._revoke_key(old)
@@ -2485,15 +2763,70 @@ class FakeIdentity:
             raise _err("auth.unauthenticated")
         return row
 
-    def _kinds(self, ctx: TenantContext, kinds: set[str]) -> _Credential:
-        """The kind check, then the live credential row behind ctx, in ctx's own tenant."""
+    def _kinds(self, ctx: TenantContext, kinds: set[str], operation: str = "") -> _Credential:
+        """The kind check, then the live credential row behind ctx, in ctx's own tenant.
+
+        Phase 5's two narrowings live here rather than in ``_admit``, because eleven operations
+        call this directly and a gate in ``_admit`` is simply not on their path. An unnamed
+        ``operation`` is refused by both, which is the safe direction: a caller that has not said
+        which operation it is cannot be in either allowlist.
+        """
         if ctx.credential not in kinds:
             raise _err("auth.credential_kind_not_accepted")
-        return self._row(ctx)
+        row = self._row(ctx)
+        self._phase_5_narrowings(row, operation)
+        return row
+
+    def _phase_5_narrowings(self, row: _Credential, operation: str) -> None:
+        """A scoped key, and an MCP client's session, each reach less than the kind suggests."""
+        if row.kind == "api_key" and operation not in self.SCOPED_KEY_OPERATIONS:
+            key = self._api_keys.get(row.subject_id)
+            if key is not None and key.scope is not None:
+                raise _err("auth.forbidden")
+        if row.kind == "session" and operation not in self.CLIENT_SESSION_OPERATIONS:
+            family = self._families.get(row.family_id or "")
+            if family is not None and family.client_id is not None:
+                raise _err("auth.forbidden")
+
+    #: Phase 5: M1's own operations a **scoped** key may still call. Everything else is refused,
+    #: because an ``ApiKeyScope`` names declared actions and no M1 operation is one -- so a scope
+    #: can never name them, and "allowed = role ∩ scope, never wider" makes that a refusal. The
+    #: polarity matters: an operation added later is refused until somebody decides otherwise,
+    #: rather than admitted because nobody thought about it.
+    SCOPED_KEY_OPERATIONS = frozenset(
+        {
+            # Asked *about* the key by M12, not an action by it.
+            "rate_limit_for",
+            # Rotating its own value: about the credential, not an action on the product, and it
+            # cannot widen anything because the new key carries the same scope and limit.
+            "rotateCurrentApiKey",
+        }
+    )
+
+    #: Phase 5: what an **MCP client's** session reaches. Its access token is a ``session``
+    #: credential, so without this it reached every session operation M1 has: creating API keys,
+    #: changing two-factor settings, accepting invitations, operator step-up. A delegated client
+    #: grant is not a sign-in, so the default is refusal and this names the exceptions.
+    #: Only names an operation actually passes to ``_admit`` or ``_kinds`` reaches either list. An
+    #: operation that passes none is refused, which is the safe direction and is how
+    #: ``describe_users`` and the other unnamed readers are already refused to both -- so do not
+    #: add a name here to document an intent: it would read as coverage and do nothing.
+    CLIENT_SESSION_OPERATIONS = frozenset(
+        {
+            # The signed-in person, which an MCP client needs and which grants nothing.
+            "getCurrentUser",
+        }
+    )
+    # ``listMyMemberships`` is deliberately **not** here. It lists every workspace the person
+    # belongs to, with no ``ctx.tenant_id`` filter, and a client grant is for one workspace: it
+    # would tell an MCP client which other workspaces its user is in. Both lists are pinned by
+    # ``test_every_allowlisted_operation_accepts_the_kind_it_is_listed_for``, because twice now a
+    # name has been added to one of them that the operation in question does not accept, which
+    # reads as coverage and grants nothing.
 
     def _admit(self, ctx: TenantContext, operation: str, kinds: set[str]) -> _Credential:
         """Kind check, a live row, and the first-admin exception for every other operation."""
-        row = self._kinds(ctx, kinds)
+        row = self._kinds(ctx, kinds, operation)
         if (
             row.kind == "session"
             and operation not in ENROLMENT_OPERATIONS
@@ -2567,7 +2900,7 @@ class FakeIdentity:
     def _check_target_factor(self, family: _Family, tenant_id: str) -> None:
         """ADR 0009 point 8: switch and refresh check the target's two-factor requirement against
         the family's method. An operator not yet enrolled is the first-admin exception instead."""
-        if family.second_factor_at is not None:
+        if family.second_factor_at is not None or family.second_factor_satisfied:
             return
         if not self._requires_factor(family.user_id, tenant_id):
             return
@@ -2653,6 +2986,7 @@ class FakeIdentity:
             token is None
             or family is None
             or family.revoked
+            or family.client_id is not None  # phase 5: an MCP client's chain, not a browser's
             or token.superseded_at is not None
             or now - token.issued_at > REFRESH_IDLE
             or now - family.created_at > REFRESH_ABSOLUTE
@@ -2794,6 +3128,8 @@ class FakeIdentity:
         created_by: str,
         self_rotating: bool = False,
         issued_to_publisher: bool = False,
+        scope: ApiKeyScope | None = None,
+        rate_limit: RateLimit | None = None,
     ) -> tuple[_ApiKey, SecretStr]:
         value = _new_bearer()
         key = _ApiKey(
@@ -2807,6 +3143,8 @@ class FakeIdentity:
             hash=hash_token(value.get_secret_value()),
             self_rotating=self_rotating,
             issued_to_publisher=issued_to_publisher,
+            scope=scope,
+            rate_limit=rate_limit,
         )
         self._api_keys[key.id] = key
         self._credentials[key.hash] = _Credential(
@@ -2826,7 +3164,15 @@ class FakeIdentity:
             row.revoked = True
 
     def _key_view(self, key: _ApiKey) -> ApiKeyView:
-        return ApiKeyView(key.id, key.name, key.role, key.expires_at, key.revoked_at is not None)
+        return ApiKeyView(
+            key.id,
+            key.name,
+            key.role,
+            key.expires_at,
+            key.revoked_at is not None,
+            key.scope,
+            key.rate_limit,
+        )
 
     def _audit(
         self,

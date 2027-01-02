@@ -54,6 +54,7 @@
   "auth.rotation_not_allowed": "This API key cannot rotate itself. Ask an admin for a new key.",
   "auth.run_credential_already_bound": "This run's credential is already bound to a runner.",
   "auth.run_scope_exists": "This run already has its permissions recorded.",
+  "auth.scope_invalid": "This key scope names an action or item that does not exist.",
   "auth.second_factor_invalid": "That code is not valid. Try the current code from your app.",
   "auth.setup_already_done": "This server is already set up.",
   "auth.signup_closed": "Sign-up on this server is by invitation only.",

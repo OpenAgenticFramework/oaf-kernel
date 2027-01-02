@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from oaf_kernel.context import Actor, CredentialKind, TenantContext
 from oaf_kernel.contracts.m01_identity import (
     ActionSpec,
+    ApiKeyScope,
     BrokerBinding,
     BuyerApiKey,
     FirstAdmin,
@@ -436,10 +437,26 @@ class FakeM01Harness:
         return ApiKeyInfo(view.api_key_id, view.role, view.expires_at, view.revoked)
 
     async def create_api_key(
-        self, ctx: TenantContext, role: Role, expires_at: datetime | None
+        self,
+        ctx: TenantContext,
+        role: Role,
+        expires_at: datetime | None,
+        scope: ApiKeyScope | None = None,
     ) -> tuple[ApiKeyInfo, SecretStr]:
-        view, value = await self.fake.create_api_key(ctx, "planted key", role, expires_at)
+        view, value = await self.fake.create_api_key(ctx, "planted key", role, expires_at, scope)
         return self._info(view), value
+
+    async def allows(self, value: SecretStr, action: str, target: Target | None = None) -> bool:
+        ctx = self.fake.resolve_bearer(value)
+        try:
+            await self.fake.authorize(ctx, action, target)
+        except ApiError:
+            # ApiError only. A bare ``except Exception`` reported a crash inside the thing under
+            # test as an ordinary refusal, so a regression showed up as ``assert False`` with no
+            # traceback instead of naming itself. (It did not hide this particular failure: the
+            # crash refuses every call, so the suite's equality assertion broke anyway.)
+            return False
+        return True
 
     async def list_api_keys(self, ctx: TenantContext) -> list[ApiKeyInfo]:
         return [self._info(v) for v in await self.fake.list_api_keys(ctx)]

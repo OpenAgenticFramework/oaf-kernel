@@ -126,12 +126,47 @@ class TargetRef(BaseModel):
     kind: str  # "agent", "workflow", "connection", "run", "secret", …
     id: str  # the boundary id (<prefix>_<hex>)
 
+    # Frozen so it is hashable: ``ApiKeyScope.targets`` is a ``frozenset[TargetRef]`` (phase 5),
+    # which cannot be built otherwise. It is a value object -- nothing in the estate assigns to
+    # ``kind`` or ``id`` after construction -- so this takes nothing away.
+    model_config = ConfigDict(frozen=True)
+
 
 class Target(BaseModel):
     ref: TargetRef
     parents: tuple[TargetRef, ...] = ()  # e.g. a run's agent or workflow, a child run's parent run
     started_by: str | None = None  # usr_… or key_… that started a run
     installation_id: str | None = None  # set when the item belongs to an installation (6.2)
+
+
+class ApiKeyScope(BaseModel):
+    """Phase 5: a narrowing applied to an API key's role inside ``authorize``
+    (M01 section 2 step 2, amended 2027-01-01, oaf-kernel#17).
+
+    ``allowed = role ∩ scope``, never wider: a ``viewer`` key with ``run.start`` in its scope
+    still cannot start a run. Checked after the role and before sharing.
+    """
+
+    actions: frozenset[str]
+    targets: frozenset[TargetRef] | None = None
+    """``None`` means every target the role and the sharing rules already allow.
+
+    A set matches when the target's own ``ref`` is in it **or any of its ``parents`` is**, so a
+    scope naming workflow X admits a run *of* workflow X. It constrains the actions that take a
+    target, and only those: an action called with no ``Target`` is governed by ``actions`` alone.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+
+class OAuthClientTokens(BaseModel):
+    """Phase 5: what ``issue_oauth_client_session`` and ``refresh_oauth_client_session`` return
+    (amended 2027-01-01, oaf-kernel#17; the operation previously returned a bare ``SecretStr``)."""
+
+    access_token: SecretStr  # an ordinary `session`, 15 minutes
+    refresh_token: SecretStr  # 7 days idle, 30 days absolute, rotated on every refresh
+    expires_in: int
+    token_type: Literal["Bearer"] = "Bearer"
 
 
 class ActionSpec(BaseModel):
@@ -146,6 +181,23 @@ class ActionSpec(BaseModel):
         "none", "bound_connection", "pinned_child", "own_run", "own_thread", "own_agent_knowledge"
     ] = "none"  # last two: ruling R13
     job_ok: bool = False  # admitted for a `job` credential (ADR 0006 A2)
+    targeted: bool | None = None
+    """Phase 5: whether this action is called with a ``Target``. ``None`` means **undeclared**.
+
+    Three states on purpose, because two of them fail open. A plain ``bool`` defaulting to
+    ``False`` says "workspace-level" about every action nobody has looked at yet, and a scope's
+    ``targets`` would then not constrain them -- the unsafe direction, chosen by omission. ``None``
+    is refused under a scope naming ``targets``, so a module that has not declared it is told
+    rather than quietly widened.
+
+    ``ApiKeyScope.targets`` constrains the actions that take a target, and **the action** says
+    which those are -- not the presence of a ``target`` argument on one call. Inferring it from the
+    call lets a caller defeat the restriction by omitting the target, so a scope with ``targets``
+    refuses a targeted action presented without one.
+
+    A scope with no ``targets`` is unaffected either way, which is every scope a module that has
+    not reached phase 5 can be given.
+    """
 
 
 #: ``OperationReads.bound_to``: which targets a named secondary read may reach (M01 section 2).
@@ -384,6 +436,12 @@ class BrokerGrant(BaseModel):
 
 class RateLimit(BaseModel):
     requests_per_minute: int
+    """1..1200; outside that range ``createApiKey`` raises ``request.validation``
+    (phase 5, amended 2027-01-01, oaf-kernel#17)."""
+
+    # Frozen so a stored limit cannot be raised through the object the caller still holds, which
+    # would move it past the bound ``createApiKey`` just checked.
+    model_config = ConfigDict(frozen=True)
 
 
 class MemberContact(BaseModel):
@@ -567,13 +625,71 @@ class Credentials(Protocol):
         credential back could mint an admin's link and answer as that admin. Coordinator ruling
         on oaf-kernel#199, review round 1; the contract text listing those kinds is amended."""
 
-    async def issue_oauth_client_session(self, ctx: TenantContext, client_id: str) -> SecretStr:
-        """Phase 5 (draft): M12 at the end of MCP OAuth sign-in; a `session` for ctx's user in the
+    async def issue_oauth_client_session(
+        self, ctx: TenantContext, client_id: str
+    ) -> OAuthClientTokens:
+        """Phase 5: M12 at the end of MCP OAuth sign-in; a `session` for ctx's user in the
         workspace ctx is in, bound to the OAuth client (design 8.1: "M12, with M1 issuing the
-        sessions")."""
+        sessions").
+
+        Returns the refresh token beside the access token (amended 2027-01-01, oaf-kernel#17): a
+        15-minute session with no refresh would make an MCP client re-run the whole OAuth flow four
+        times an hour."""
+
+    async def refresh_oauth_client_session(
+        self, client_id: str, refresh_token: SecretStr
+    ) -> OAuthClientTokens:
+        """Phase 5: a new access token from a refresh token, rotating the refresh token.
+
+        **No `TenantContext`:** the token is the authority, and a client presenting one has no
+        session to build a context from. Served by `oaf-auth` on its internal listener.
+
+        The caller must already have been authenticated as this `client_id` by the gateway. Order
+        matters, because one of these codes revokes a chain: the `client_id` binding is checked
+        first (`auth.refresh_invalid`, nothing revoked), then reuse wins over expiry
+        (`auth.refresh_reused`, which revokes the whole chain) while the chain is within its 30-day
+        absolute bound. A token whose chain was already revoked, and which was never itself rotated
+        away, is `auth.refresh_invalid`. A refresh by a user who has since lost the workspace is
+        `auth.refresh_invalid` and revokes nothing.
+
+        A spent token is remembered for the chain's 30-day bound, not its own 7-day idle window:
+        purging it earlier turns a late reuse into `auth.refresh_invalid`, which revokes nothing."""
+
+    async def revoke_oauth_client_session(self, client_id: str, token: SecretStr) -> None:
+        """Phase 5: RFC 7009 revocation of an access or refresh token.
+
+        No context, for the reason above. The caller must already have been authenticated as this
+        `client_id`; a token issued to a different client is treated as unknown, or a client could
+        cut off a rival's chain. Revokes the chain the presented token belongs to, not the one
+        value; where a user authorized the same client more than once, each authorization is its
+        own chain and only the presented one is revoked. An expired access token still revokes its
+        chain. Unknown, already-revoked and other clients' tokens all return normally: RFC 7009
+        requires 200, and a 404 would say which tokens exist, and whose."""
 
 
 class Directory(Protocol):
+    async def permitted_actions(self, ctx: TenantContext) -> frozenset[str]:
+        """Phase 5: the actions this credential may attempt at all — role ∩ scope, with the kind
+        rules **and a suspended tenant** applied, and **targets and shares ignored**
+        (amended 2027-01-01, oaf-kernel#17).
+
+        Suspension is applied and targets are not, and the line between them is whose data the
+        answer needs. A suspended tenant restricts by **action** (``reads_only`` actions, owners
+        only), and M1 holds that state itself, so applying it costs nothing and keeps this set
+        honest about operations. Targets and shares would mean re-reading every other module's rows
+        on every listing, and M1 holds none of that data.
+
+        For MCP's ``list_tools``, so that M12 keeps no list of who may see what: it asks this and
+        shows the tools whose operation is in the answer. M12 asks it on ``call_tool`` too, before
+        dispatch, which is what makes an unlisted tool and an unknown one give one code; used that
+        way it only ever refuses.
+
+        **It is not an authorization decision and must not be used as one.** An action in this set
+        may still be refused by ``authorize`` on the target or the sharing rules. The listing
+        therefore promises the operation is reachable, not that any target for it exists or is
+        reachable today.
+        """
+
     async def describe_users(
         self, ctx: TenantContext, user_ids: Sequence[str]
     ) -> list[MemberContact]:

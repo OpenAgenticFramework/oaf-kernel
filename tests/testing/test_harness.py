@@ -93,9 +93,11 @@ def test_kernel_registries_hold_only_the_kernel_suites() -> None:
     # names until the kernel lists the tools the box ships (12/61/60 before it). The kernel now
     # lists them and M15 writes all nine (12/70/69 before it); m15_assistant still calls defer()
     # with an empty table, so it stays registered. OpenAgenticFramework#655 deferred M09's one name
-    # that spans the box, M9 and M18 (12/61/60 before it).
+    # that spans the box, M9 and M18 (12/61/60 before it). oaf-kernel#17 wrote M01's
+    # ``test_api_key_scope_narrows_never_widens``, its one phase 5 name, now that the contract says
+    # what a scope is (12/62/61 before it); m01_identity still defers its two phase 6 names.
     entries = [(m, n) for m, names in DEFERRED.items() for n in names]
-    assert (len(DEFERRED), len(entries), len({n for _, n in entries})) == (12, 62, 61)
+    assert (len(DEFERRED), len(entries), len({n for _, n in entries})) == (12, 61, 60)
     # Every deferral is declared by a module that registers a suite, so none of them is dead.
     assert set(DEFERRED) <= {suite.__module__ for suite in SUITES.values()}
     assert all(phase in range(2, 7) for phases in DEFERRED.values() for phase in phases.values())
