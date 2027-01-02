@@ -148,6 +148,7 @@ def test_the_owed_names_are_counted() -> None:
         "M07": 2,
         "M09": 13,
         "M10": 9,
+        "M12": 13,
         "M13": 1,
         "M15": 1,
         "M17": 3,
