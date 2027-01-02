@@ -73,7 +73,10 @@ async def test_the_retry_schedule_is_the_contracts_and_ends_failed(
     assert delivery.attempt_count == len(RETRY_DELAYS) + 1 == 9
 
     attempts = harness.webhooks.attempts(delivery.id)
-    start = attempts[0].started_at
+    # Anchored at the delivery's creation, not at its first attempt. Measuring from attempt one
+    # makes the first attempt's own delay unobservable: an implementation that sat on a new
+    # delivery for an hour and then ran the rest at the right intervals would pass.
+    start = delivery.created_at
     expected = [timedelta(0)]
     for delay in RETRY_DELAYS:
         expected.append(expected[-1] + delay)
@@ -380,15 +383,93 @@ def test_every_attempt_is_signed_at_the_time_it_is_sent(
     (delivery,) = harness.webhooks.deliveries()
     first = harness.webhooks.signature(delivery.id)
 
-    harness.webhooks.advance(timedelta(days=2))
-    last = harness.webhooks.signature(delivery.id)
-    assert first != last, "a retry must not reuse the enqueue signature"
-
-    attempts = harness.webhooks.attempts(delivery.id)
+    # Every attempt, stepping the clock one delay at a time and reading the signature each time.
+    # First-and-last alone would pass against an implementation that re-signed only the final
+    # attempt and sent seven expired signatures in between.
     raw = json.dumps(
         harness.webhooks.sent_body(delivery.id), sort_keys=True, separators=(",", ":")
     ).encode()
-    verify_payload(
-        FakeOutboundWebhooks.SIGNING_SECRET, raw, last, int(attempts[-1].started_at.timestamp())
+    seen = [first]
+    for delay in RETRY_DELAYS:
+        harness.webhooks.advance(delay)
+        seen.append(harness.webhooks.signature(delivery.id))
+
+    attempts = harness.webhooks.attempts(delivery.id)
+    assert len(seen) == len(attempts) == 9
+    assert len(set(seen)) == 9, "each attempt must carry its own signature"
+    for signature, attempt in zip(seen, attempts, strict=True):
+        stamped = int(signature.split(",")[0].removeprefix("t="))
+        assert stamped == int(attempt.started_at.timestamp())
+        verify_payload(FakeOutboundWebhooks.SIGNING_SECRET, raw, signature, stamped)
+
+
+def test_a_queued_delivery_is_not_sent_while_the_tenant_is_suspended(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """``paused_by_suspension`` stops a send, not only a new fan-out.
+
+    Its own test because ``active`` and ``paused_by_suspension`` are two fields and one guard:
+    removing ``paused_by_suspension`` from both checks left every other test green, so the
+    suspension half was carried entirely by the deactivation half's coverage.
+    """
+    import asyncio
+
+    sub = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+    asyncio.run(harness.webhooks.deliver(_run_event("7")))
+    (queued,) = harness.webhooks.deliveries()
+    assert queued.status == "queued"
+
+    harness.webhooks._subs[sub.id] = harness.webhooks.subscription(sub.id).model_copy(
+        update={"paused_by_suspension": True}
     )
-    assert int(last.split(",")[0].removeprefix("t=")) == int(attempts[-1].started_at.timestamp())
+    harness.webhooks.advance(timedelta(days=2))
+
+    after = harness.webhooks.delivery(queued.id)
+    assert after.status == "dropped"
+    assert [a.outcome for a in harness.webhooks.attempts(after.id)] == ["dropped"]
+
+    # control: the same subscription, unsuspended, delivers.
+    harness.webhooks._subs[sub.id] = harness.webhooks.subscription(sub.id).model_copy(
+        update={"paused_by_suspension": False}
+    )
+    asyncio.run(harness.webhooks.deliver(_run_event("8")))
+    harness.webhooks.advance(timedelta(0))
+    assert (
+        harness.webhooks.delivery(
+            [d for d in harness.webhooks.deliveries() if d.event_id == "8"][0].id
+        ).status
+        == "delivered"
+    )
+
+
+def test_deliveries_due_together_are_sent_in_the_order_they_were_enqueued(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """Ten or more, so that the tenth's id sorts before the ninth's as a string.
+
+    ``whd_10`` < ``whd_9`` lexicographically, so ordering by the id string sends the tenth
+    delivery before the ninth. That changes outcomes rather than just order: the eleventh here
+    answers 410, and under string ordering it deactivates the subscription while earlier
+    deliveries are still queued, so they are dropped instead of delivered.
+
+    Needed because nothing else in this file enqueues ten deliveries at once, and the numeric sort
+    could be reverted with every other test still green.
+    """
+    import asyncio
+
+    harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+    for n in range(1, 12):
+        asyncio.run(harness.webhooks.deliver(_run_event(str(n))))
+    assert len(harness.webhooks.deliveries()) == 11
+
+    # Exactly one 410, so it lands on whichever delivery is sent FIRST. Under a numeric order
+    # that is event "1"; under a string order "whd_10" sorts first, so it would be event "10".
+    harness.webhooks.fail_target("https://a.test/h", 1, status=410)
+    harness.webhooks.advance(timedelta(0))
+
+    got_the_410 = [
+        d.event_id
+        for d in harness.webhooks.deliveries()
+        if any(a.response_code == 410 for a in harness.webhooks.attempts(d.id))
+    ]
+    assert got_the_410 == ["1"], f"the first send should have met the 410, not {got_the_410}"

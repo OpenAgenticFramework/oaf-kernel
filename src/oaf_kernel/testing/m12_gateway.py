@@ -920,7 +920,11 @@ class WebhookTestTarget(Protocol):
         self, tenant_id: str, url: str, event_types: Sequence[str]
     ) -> WebhookSubscription: ...
 
-    def fail_target(self, url: str, times: int, *, status: int = 500) -> None: ...
+    def fail_target(self, url: str, times: int, *, status: int | None = 500) -> None: ...
+
+    def subscriptions(self) -> list[WebhookSubscription]: ...
+
+    def signature(self, delivery_id: str) -> str: ...
 
     def advance(self, delta: timedelta) -> None: ...
 
@@ -972,19 +976,10 @@ class M12OutboundWebhooksSuite(ContractSuite):
         ok = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
         assert ok.event_types == ["run.run.succeeded"]
 
-        # The refusal must not have stored the row first. Delivering the refused type now would
-        # reach a persisted subscription, and nothing above would have noticed.
-        await harness.webhooks.deliver(
-            Event(
-                id="9",
-                tenant_id="A",
-                type="run.run.started",
-                time=datetime(2027, 1, 1, tzinfo=UTC),
-                actor=Actor(kind="job", id="job_1"),
-                payload={"run_id": "run_1"},
-            )
-        )
-        assert harness.webhooks.deliveries() == []
+        # Read the store, rather than infer from a delivery that did not happen. Delivering the
+        # refused type proves nothing: an implementation that stores the row AND filters unlisted
+        # types at delivery passes that check while having persisted exactly what it refused.
+        assert [sub.id for sub in harness.webhooks.subscriptions()] == [ok.id]
 
     async def test_one_event_produces_one_delivery_per_subscription_however_often_the_consumer_runs(
         self, harness: M12WebhooksHarness
@@ -1023,12 +1018,14 @@ class M12OutboundWebhooksSuite(ContractSuite):
         (delivery,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == sub.id]
         body = harness.webhooks.sent_body(delivery.id)
 
+        # The whole key set, not an enumeration of forbidden names: a field leaked under a name
+        # nobody thought to forbid is exactly what a deny-list cannot see.
+        assert set(body) == {"type", "event_id", "occurred_at", "tenant_id", "run_id"}
         assert body["type"] == "run.run.succeeded"
         assert body["event_id"] == "7"
         assert body["tenant_id"] == "A"
         assert body["run_id"] == "run_1"
-        for leaked in ("output", "log_line", "tool_arguments"):
-            assert leaked not in body, f"{leaked} reached a subscriber"
+        assert body["occurred_at"] == "2027-01-01T00:00:00+00:00"
         assert "SECRET" not in json.dumps(body)
 
     async def test_webhook_410_drops_and_deactivates_without_retrying(
@@ -1065,7 +1062,10 @@ class M12OutboundWebhooksSuite(ContractSuite):
         assert retrying.next_attempt_at is not None
         assert harness.webhooks.subscription(busy.id).active is True
 
-        # And the 410 stays dropped past every delay in the schedule, not just past this instant.
+        # The 410 stays dropped past every delay in the schedule, not just past this instant.
+        # The 500 must meanwhile go on attempting: a scheduled retry that never runs would satisfy
+        # every assertion above, and an implementation that never retries anything would pass.
         harness.webhooks.advance(timedelta(days=2))
         assert harness.webhooks.delivery(dropped.id).attempt_count == 1
         assert harness.webhooks.delivery(dropped.id).status == "dropped"
+        assert harness.webhooks.delivery(retrying.id).attempt_count > 1, "a retry must happen"

@@ -580,7 +580,7 @@ class FakeOutboundWebhooks:
         self._tenant_of: dict[str, str] = {}
         self._deliveries: dict[str, _Delivery] = {}
         self._fail: dict[str, int] = {}
-        self._status: dict[str, int] = {}
+        self._status: dict[str, int | None] = {}
         self._n = 0
 
     # --- setting a test up -----------------------------------------------------------------
@@ -613,8 +613,12 @@ class FakeOutboundWebhooks:
         self._tenant_of[sub.id] = tenant_id
         return sub
 
-    def fail_target(self, url: str, times: int, *, status: int = 500) -> None:
-        """Make the next ``times`` sends to ``url`` fail. ``status=None`` is a transport failure."""
+    def fail_target(self, url: str, times: int, *, status: int | None = 500) -> None:
+        """Make the next ``times`` sends to ``url`` fail.
+
+        ``status`` is the response code the target answers with; ``None`` stands for a transport
+        failure, where no response arrived at all and the attempt row carries no response code.
+        """
         self._fail[url] = times
         self._status[url] = status
 
@@ -681,7 +685,10 @@ class FakeOutboundWebhooks:
             ]
             if not due:
                 break
-            due.sort(key=lambda d: (d.next_attempt_at or target, d.id))
+            # Ordered by the numeric suffix, not the id string: sorting "whd_10" before "whd_9"
+            # lets a later delivery's 410 deactivate the subscription before an earlier one is
+            # sent, which changes the outcome of the earlier delivery.
+            due.sort(key=lambda d: (d.next_attempt_at or target, int(d.id.rsplit("_", 1)[1])))
             head = due[0]
             self._now = max(self._now, head.next_attempt_at or self._now)
             self._send(head)
@@ -729,6 +736,10 @@ class FakeOutboundWebhooks:
         if sub is None:
             raise ApiError("webhook.not_found", status=404)
         return sub
+
+    def subscriptions(self) -> list[WebhookSubscription]:
+        """Every stored subscription. A test needs this to say that a refusal stored nothing."""
+        return list(self._subs.values())
 
     def sent_body(self, delivery_id: str) -> dict[str, Any]:
         """The body as it went on the wire, for a test that checks what a subscriber can read."""
