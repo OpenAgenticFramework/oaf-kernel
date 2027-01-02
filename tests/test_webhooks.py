@@ -3,10 +3,17 @@
 
 """``oaf_kernel.webhooks``: the outbound delivery signature both SDKs test against."""
 
+import enum
 import json
 import unittest
 
-from oaf_kernel.webhooks import DEFAULT_TOLERANCE_SECONDS, sign_payload, verify_payload
+from oaf_kernel.webhooks import (
+    _MAX_T,
+    _MAX_T_DIGITS,
+    DEFAULT_TOLERANCE_SECONDS,
+    sign_payload,
+    verify_payload,
+)
 
 SECRET = b"whsec_a_test_secret"
 OTHER = b"whsec_a_different_secret"
@@ -205,6 +212,58 @@ class SignerAndVerifierAgree(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             verify_payload(SECRET, BODY, f"t={widest + 1},v1={'0' * 64}", T)
         self.assertEqual(reason(cm), "malformed")
+
+
+class OneRuleNotTwo(unittest.TestCase):
+    """The timestamp bound needed three patches before it became one rule. These hold it."""
+
+    def test_an_int_subclass_cannot_change_what_gets_written(self) -> None:
+        """`f"t={t}"` calls __str__, so a subclass could write something it did not sign.
+
+        An IntEnum whose __str__ returns its name produced `t=invalid` beside a digest over 1.
+        """
+
+        class Timestamp(enum.IntEnum):
+            ONE = 1
+
+            def __str__(self) -> str:
+                return "invalid"
+
+        h = sign_payload(SECRET, BODY, Timestamp.ONE)
+        self.assertTrue(h.startswith("t=1,"), h)
+        verify_payload(SECRET, BODY, h, 1, tolerance=0)
+
+    def test_an_enormous_timestamp_is_refused_without_rendering_it(self) -> None:
+        """`len(str(t))` raises int()'s own error past 4300 digits, which is not our reason."""
+        with self.assertRaises(ValueError) as cm:
+            sign_payload(SECRET, BODY, 10**5000)
+        self.assertIn("unix timestamp", reason(cm))
+
+    def test_a_timestamp_past_the_bound_reads_as_malformed(self) -> None:
+        over = _MAX_T + 1
+        self.assertEqual(len(str(over)), 21)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, f"t={over},v1={'0' * 64}", T)
+        self.assertEqual(reason(cm), "malformed")
+
+    def test_the_digit_bound_and_the_numeric_bound_describe_the_same_set(self) -> None:
+        """The parser screens by digit count and `_check_t` by value, and only this holds them
+        to the same answer.
+
+        The previous version of this test asserted that a 21-digit timestamp is malformed, which
+        passes whether or not the parser consults `_check_t` at all: the digit screen catches it
+        first. A mutation removing the `_check_t` call failed nothing. What is actually worth
+        holding is that the two constants cannot be changed apart, which is what would make the
+        two screens disagree.
+        """
+        self.assertEqual(_MAX_T, 10**_MAX_T_DIGITS - 1)
+        self.assertEqual(len(str(_MAX_T)), _MAX_T_DIGITS)
+        self.assertEqual(len(str(_MAX_T + 1)), _MAX_T_DIGITS + 1)
+
+    def test_the_largest_accepted_timestamp_is_the_same_number_on_both_sides(self) -> None:
+        verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, _MAX_T), _MAX_T, tolerance=0)
+        with self.assertRaises(ValueError):
+            sign_payload(SECRET, BODY, _MAX_T + 1)
 
 
 class NotWholeSeconds(unittest.TestCase):

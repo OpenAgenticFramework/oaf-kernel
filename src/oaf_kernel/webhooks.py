@@ -29,20 +29,33 @@ DEFAULT_TOLERANCE_SECONDS = 300
 """How far ``t`` may sit from the receiver's clock, in seconds, in **either** direction."""
 
 _MAX_T_DIGITS = 20
-"""Longer than any unix second this side of the heat death, and short of int()'s own limit."""
+"""How many decimal digits a ``t`` may have: longer than any unix second this side of the heat
+death, and short of the 4300 at which ``int()`` refuses a decimal string of its own accord."""
+
+_MAX_T = 10**_MAX_T_DIGITS - 1
+"""The same bound as a number. The rule is expressed numerically because a rule about digits has
+to render the integer to count them, and rendering an arbitrarily large integer is the very thing
+the digit limit exists to avoid: ``len(str(10**5000))`` raises before any check of ours runs."""
 
 
-def _check_t(t: int) -> None:
-    """The rule both halves obey, in one place so they cannot drift apart.
+def _check_t(t: int) -> int:
+    """The one rule both halves obey, returning ``t`` as a plain ``int``.
 
-    ``sign_payload`` and ``verify_payload`` have to agree about which timestamps exist: a
-    signer that emits a header its own verifier calls ``malformed`` is worse than either bound
-    alone, because the round trip is the one property every caller assumes.
+    ``sign_payload`` and ``verify_payload`` have to agree about which timestamps exist: a signer
+    that emits a header its own verifier calls ``malformed`` is worse than either bound alone,
+    because the round trip is the one property every caller assumes. Both call this, so there is
+    no second copy of the rule to drift.
+
+    The return value is deliberately a **plain** int and callers use it in place of their
+    argument. An ``int`` subclass may override ``__str__``, and ``f"t={t}"`` would then write
+    something that is not the number signed: ``IntEnum`` members print as their name on some
+    definitions, which produced ``t=invalid`` beside a digest over ``1``.
     """
     if isinstance(t, bool) or not isinstance(t, int):
         raise TypeError("t is a unix timestamp in whole seconds")
-    if t < 0 or len(str(t)) > _MAX_T_DIGITS:
+    if not 0 <= t <= _MAX_T:
         raise ValueError("t is a unix timestamp in whole seconds")
+    return int(t)
 
 
 def _digest(secret: bytes, body: bytes, t: int) -> str:
@@ -55,7 +68,7 @@ def sign_payload(secret: bytes, body: bytes, t: int) -> str:
     ``t`` must be a non-negative integer of seconds. ``body`` is the exact bytes that will be
     sent; callers must not re-encode it afterwards.
     """
-    _check_t(t)
+    t = _check_t(t)
     return f"t={t},v1={_digest(secret, body, t)}"
 
 
@@ -97,9 +110,15 @@ def _parse(header: str) -> tuple[int, str]:
     # verify the other. Only the spelling that was signed is accepted.
     if len(raw_t) > 1 and raw_t[0] == "0":
         raise ValueError("malformed")
+    # The digit count above is what makes this int() safe to run; the bound itself is _check_t's,
+    # so a timestamp the signer would refuse is malformed here rather than merely unsigned.
+    try:
+        t = _check_t(int(raw_t))
+    except (TypeError, ValueError):
+        raise ValueError("malformed") from None
     if not v1 or not v1.isascii() or len(v1) != 64 or not all(c in "0123456789abcdef" for c in v1):
         raise ValueError("malformed")
-    return int(raw_t), v1
+    return t, v1
 
 
 def verify_payload(
