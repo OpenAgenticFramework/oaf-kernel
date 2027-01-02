@@ -487,7 +487,27 @@ M11:
   - test_webhook_202_body_has_run_id_and_status_url
   - test_webhook_flood_of_500_calls_starts_at_most_the_limits
 M12:
-  count: 43
+  count: 56
+  # The thirteen below arrived with glue's phase 5 write-up of M12 (#253, 1 Jan 2027) and were
+  # read across all sixteen cloned repositories at origin/main on 2 Jan 2027, oaf-ui included
+  # after fetching it, against a control name that resolves. They are owed on the same terms as
+  # every other entry under that key: no test of that name exists anywhere, and nobody has
+  # checked one by one whether the behaviour is held under a different name. They are the suite
+  # half of oaf-kernel#17.
+  owed:
+  - test_delivery_job_credential_reaches_one_delivery_and_one_secret
+  - test_mcp_protocol_version_mismatch_is_refused_not_downgraded
+  - test_mcp_unknown_and_unpermitted_tool_answer_the_same_code
+  - test_no_client_credentials_grant_exists
+  - test_oauth_code_carries_the_chosen_workspace_and_the_client_cannot_change_it
+  - test_oauth_code_is_single_use_and_expires_in_60s
+  - test_oauth_redirect_uri_mismatch_is_shown_not_redirected
+  - test_oauth_requires_pkce_s256_and_refuses_plain
+  - test_oauth_token_is_an_m1_session_and_dies_with_the_users_access
+  - test_one_event_produces_one_delivery_per_subscription_however_often_the_consumer_runs
+  - test_subscribing_to_an_unlisted_event_type_is_refused_at_subscribe_time
+  - test_webhook_410_drops_and_deactivates_without_retrying
+  - test_webhook_body_carries_no_event_data_fields
 M13:
   count: 60
   retracted:
