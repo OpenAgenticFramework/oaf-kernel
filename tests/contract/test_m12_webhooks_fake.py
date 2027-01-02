@@ -428,6 +428,16 @@ def test_a_queued_delivery_is_not_sent_while_the_tenant_is_suspended(
     assert after.status == "dropped"
     assert [a.outcome for a in harness.webhooks.attempts(after.id)] == ["dropped"]
 
+    # The deliver-time half of the same guard: a NEW event must not create a delivery for a
+    # suspended subscription at all. Without this, removing the check from deliver leaves every
+    # other test green, because the send-time check catches the row afterwards.
+    harness.webhooks._subs[sub.id] = harness.webhooks.subscription(sub.id).model_copy(
+        update={"paused_by_suspension": True}
+    )
+    before = len(harness.webhooks.deliveries())
+    asyncio.run(harness.webhooks.deliver(_run_event("9")))
+    assert len(harness.webhooks.deliveries()) == before, "no delivery for a suspended subscription"
+
     # control: the same subscription, unsuspended, delivers.
     harness.webhooks._subs[sub.id] = harness.webhooks.subscription(sub.id).model_copy(
         update={"paused_by_suspension": False}

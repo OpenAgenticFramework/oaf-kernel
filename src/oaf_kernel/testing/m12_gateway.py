@@ -29,6 +29,7 @@ from pydantic import SecretStr
 from oaf_kernel.context import Actor, TenantContext, current_context
 from oaf_kernel.contracts.m01_identity import COOKIE_GUARDED_OPERATIONS
 from oaf_kernel.contracts.m12_gateway import (
+    RETRY_DELAYS,
     ApiVersionInfo,
     WebhookAttempt,
     WebhookDelivery,
@@ -1002,6 +1003,14 @@ class M12OutboundWebhooksSuite(ContractSuite):
         await harness.webhooks.deliver(event)
         assert len(harness.webhooks.deliveries()) == 2
 
+        # A different event must still fan out to both. Without this, an implementation that
+        # delivered one event per subscription ever and suppressed the rest would pass.
+        await harness.webhooks.deliver(_run_event("8"))
+        assert len(harness.webhooks.deliveries()) == 4
+        assert sorted(d.subscription_id for d in harness.webhooks.deliveries()) == sorted(
+            [a.id, a.id, b.id, b.id]
+        )
+
     async def test_webhook_body_carries_no_event_data_fields(
         self, harness: M12WebhooksHarness
     ) -> None:
@@ -1015,7 +1024,11 @@ class M12OutboundWebhooksSuite(ContractSuite):
         await harness.webhooks.deliver(
             _run_event("7", output="SECRET", log_line="also secret", tool_arguments={"k": "v"})
         )
+        # Read after the send, not while queued: an implementation that stores a curated body and
+        # transmits the original event would satisfy a check made before anything was sent.
+        harness.webhooks.advance(timedelta(0))
         (delivery,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == sub.id]
+        assert delivery.status == "delivered"
         body = harness.webhooks.sent_body(delivery.id)
 
         # The whole key set, not an enumeration of forbidden names: a field leaked under a name
@@ -1069,3 +1082,8 @@ class M12OutboundWebhooksSuite(ContractSuite):
         assert harness.webhooks.delivery(dropped.id).attempt_count == 1
         assert harness.webhooks.delivery(dropped.id).status == "dropped"
         assert harness.webhooks.delivery(retrying.id).attempt_count > 1, "a retry must happen"
+        # And the first gap is the contract's first delay, so "it retries" cannot be satisfied by
+        # an implementation that retries immediately or on a schedule of its own choosing. The
+        # whole schedule is checked against the fake; section 7 names no test for it here.
+        busy_attempts = harness.webhooks.attempts(retrying.id)
+        assert busy_attempts[1].started_at - busy_attempts[0].started_at == RETRY_DELAYS[0]

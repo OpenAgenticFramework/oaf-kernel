@@ -824,6 +824,15 @@ def _emitter_of(event_type: str) -> str:
 def _curated(event: Event) -> dict[str, Any]:
     """Type, event id, occurred-at, tenant id and the id fields, and **no data fields**.
 
+    The suffix rule is a heuristic and is named as one here rather than patched again. A payload
+    field called ``secret_id`` whose value is a string is, by the contract's own wording, an id
+    field: nothing in this function can tell it from ``run_id``, and three successive attempts to
+    make it tell were each a narrowing of the same guess. The real discriminator is the per-event
+    list of id fields the contract owes and does not yet give, and M12 section 2b specifies a
+    reader that returns no payload body at all rather than a filter over one. Until that list
+    exists, a field ending ``_id`` that is not an id is a naming defect in the emitting module,
+    and this is where it will surface.
+
     Section 2b: a run's output, a log line or a tool call's arguments are the tenant's and the
     subscriber is outside the platform, so the body names the run and the subscriber fetches what
     its own credential allows. Anything in the payload whose key does not end in ``_id`` is
