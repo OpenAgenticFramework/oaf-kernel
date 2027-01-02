@@ -496,7 +496,8 @@ M12:
   # That is the scope of the search and not more: a repository outside those sixteen, or a
   # branch other than main, was not read. And owed means no test of that NAME, on the same terms
   # as every other entry under this key, so it is not a claim about coverage: the behaviour may
-  # well be held under a different name, and nobody has gone through them one by one.
+  # well be held under a different name, and this change did not go through them one by one to
+  # find out.
   #
   # They are the contract suite half of oaf-kernel#17.
   owed:
