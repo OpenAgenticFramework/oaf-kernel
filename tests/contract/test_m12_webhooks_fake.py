@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from oaf_kernel.context import Actor, TenantContext
 from oaf_kernel.contracts.m12_gateway import RETRY_DELAYS
+from oaf_kernel.errors import ApiError
 from oaf_kernel.fakes.m12_gateway import FakeOutboundWebhooks
 from oaf_kernel.testing.m12_gateway import M12OutboundWebhooksSuite, _run_event
 
@@ -201,6 +202,7 @@ def test_a_stored_subscription_to_a_since_unlisted_type_delivers_nothing(
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
     )
     harness.webhooks._subs[stale.id] = stale
+    harness.webhooks._tenant_of[stale.id] = "A"
 
     asyncio.run(
         harness.webhooks.deliver(
@@ -219,5 +221,59 @@ def test_a_stored_subscription_to_a_since_unlisted_type_delivers_nothing(
     # control: the same planted row DOES deliver a type that is still subscribable.
     live = stale.model_copy(update={"id": "whs_live", "event_types": ["run.run.succeeded"]})
     harness.webhooks._subs[live.id] = live
+    harness.webhooks._tenant_of[live.id] = "A"
     asyncio.run(harness.webhooks.deliver(_run_event("9")))
     assert [d.subscription_id for d in harness.webhooks.deliveries()] == ["whs_live"]
+
+
+def test_an_event_reaches_only_its_own_tenants_subscriptions(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """Tenant B's endpoint is not told about tenant A's run.
+
+    M12's section 7 names no cross-tenant webhook test, so this is held here rather than in the
+    suite. It matters more for a fake than for an implementation: a contract suite run against a
+    reference that fans out across tenants cannot detect an implementation that does the same.
+
+    The control matters as much as the assertion: B must still receive its own event, or a fake
+    that delivered nothing at all would pass.
+    """
+    import asyncio
+
+    a = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+    b = harness.webhooks.subscribe("B", "https://b.test/h", ["run.run.succeeded"])
+
+    asyncio.run(harness.webhooks.deliver(_run_event("7", tenant="A")))
+    assert [d.subscription_id for d in harness.webhooks.deliveries()] == [a.id]
+
+    asyncio.run(harness.webhooks.deliver(_run_event("8", tenant="B")))
+    assert sorted(d.subscription_id for d in harness.webhooks.deliveries()) == sorted([a.id, b.id])
+
+
+def test_resending_another_tenants_delivery_answers_not_found(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """The same answer as an unknown id, so the two cannot be told apart.
+
+    A 403 here would confirm the id exists, which is how a caller enumerates another tenant's
+    deliveries one refusal at a time.
+    """
+    import asyncio
+
+    harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+    asyncio.run(harness.webhooks.deliver(_run_event("7", tenant="A")))
+    (delivery,) = harness.webhooks.deliveries()
+
+    ctx_b = asyncio.run(harness.context("B", "session", "owner"))
+    with pytest.raises(ApiError) as caught:
+        asyncio.run(harness.webhooks.resend(ctx_b, delivery.id))
+    assert (caught.value.code, caught.value.status) == ("webhook.delivery_not_found", 404)
+
+    ctx_a = asyncio.run(harness.context("A", "session", "owner"))
+    with pytest.raises(ApiError) as unknown:
+        asyncio.run(harness.webhooks.resend(ctx_a, "whd_does_not_exist"))
+    assert unknown.value.code == caught.value.code, "an unknown id must answer the same way"
+
+    # control: the owning tenant can resend it.
+    again = asyncio.run(harness.webhooks.resend(ctx_a, delivery.id))
+    assert again.resend_of == delivery.id

@@ -574,6 +574,10 @@ class FakeOutboundWebhooks:
     def __init__(self, now: datetime | None = None) -> None:
         self._now = now or datetime(2027, 1, 1, tzinfo=UTC)
         self._subs: dict[str, WebhookSubscription] = {}
+        # The owning tenant, kept beside the row rather than read off ``created_by``: that field
+        # names the actor who created the subscription, which is a different question and on a
+        # real row is a user id rather than a tenant id.
+        self._tenant_of: dict[str, str] = {}
         self._deliveries: dict[str, _Delivery] = {}
         self._fail: dict[str, int] = {}
         self._status: dict[str, int] = {}
@@ -606,6 +610,7 @@ class FakeOutboundWebhooks:
             created_at=self._now,
         )
         self._subs[sub.id] = sub
+        self._tenant_of[sub.id] = tenant_id
         return sub
 
     def fail_target(self, url: str, times: int, *, status: int = 500) -> None:
@@ -625,6 +630,8 @@ class FakeOutboundWebhooks:
         if event.type not in SUBSCRIBABLE_EVENTS:
             return
         for sub in self._subs.values():
+            if self._tenant_of.get(sub.id) != event.tenant_id:
+                continue
             if not sub.active or sub.paused_by_suspension or event.type not in sub.event_types:
                 continue
             if any(
@@ -640,7 +647,9 @@ class FakeOutboundWebhooks:
     async def resend(self, ctx: TenantContext, delivery_id: str) -> WebhookDelivery:
         """A new row naming the one it repeats, same emitter, event id and body, attempts at 0."""
         old = self._deliveries.get(delivery_id)
-        if old is None:
+        if old is None or self._tenant_of.get(old.subscription_id) != ctx.tenant_id:
+            # The same answer for another tenant's delivery as for one that does not exist, so a
+            # caller cannot tell the two apart and probe for ids.
             raise ApiError("webhook.delivery_not_found", status=404)
         new = self._enqueue(
             self._subs[old.subscription_id],
