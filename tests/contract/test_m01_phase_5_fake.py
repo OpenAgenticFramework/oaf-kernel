@@ -476,3 +476,101 @@ async def test_a_client_chain_does_not_inherit_the_browsers_step_up(h: FakeM01Ha
     assert family.client_id == "cli_A"  # it IS a client chain
     assert family.auth_method == signed_in.auth_method  # it DOES inherit how they signed in
     assert family.second_factor_at is None  # and it does NOT inherit the step-up
+
+
+# --- what the second review round found --------------------------------------------------
+
+
+async def test_a_client_chain_in_a_two_factor_tenant_can_still_refresh(
+    h: FakeM01Harness,
+) -> None:
+    """The guard against inheriting a step-up must not refuse the state such an install lives in.
+
+    ``second_factor_at`` is not copied, and ``_check_target_factor`` reads that field to ask
+    whether the tenant's policy was met at all -- so without a separate fact for the policy, every
+    refresh of every client chain in a two-factor workspace raised ``auth.step_up_required``.
+    """
+    ctx = await _owner(h)
+    signed_in = h.fake._families[
+        h.fake._credentials[ctx.credential_hash.get_secret_value()].family_id or ""
+    ]
+    signed_in.second_factor_at = h.fake.now()
+    await h.set_tenant("A", require_two_factor=True)
+    assert h.fake._requires_factor(signed_in.user_id, h.tenant("A"))
+
+    tokens = await h.fake.issue_oauth_client_session(ctx, "cli_A")
+    again = await h.fake.refresh_oauth_client_session("cli_A", tokens.refresh_token)
+    assert again.access_token.get_secret_value()  # refresh works
+
+    # and the step-up itself is still NOT inherited
+    client_ctx = h.fake.resolve_bearer(again.access_token)
+    assert await error_code(h.fake.require_operator(client_ctx)) == "auth.forbidden"
+
+
+async def test_revoking_kills_the_access_token_too_not_only_the_refresh(
+    h: FakeM01Harness,
+) -> None:
+    """An implementation that stops refresh and leaves the access token good for its remaining
+    900 seconds would pass a test that only checks refresh."""
+    tokens = await _oauth(h)
+    client_ctx = h.fake.resolve_bearer(tokens.access_token)
+    assert await _allows(h, client_ctx, "run.read", Target(ref=WF))  # live before
+    await h.fake.revoke_oauth_client_session("cli_A", tokens.access_token)
+    with pytest.raises(ApiError) as dead:
+        h.fake.resolve_bearer(tokens.access_token)  # dead after
+    assert dead.value.code == "auth.unauthenticated"
+
+
+async def test_reuse_kills_the_access_tokens_of_the_chain_it_revokes(
+    h: FakeM01Harness,
+) -> None:
+    """Reuse revokes the chain, and a chain is not only its refresh tokens: both the original and
+    the replacement access token must stop authorizing."""
+    tokens = await _oauth(h)
+    second = await h.fake.refresh_oauth_client_session("cli_A", tokens.refresh_token)
+    assert h.fake.resolve_bearer(second.access_token) is not None
+    assert (
+        await error_code(h.fake.refresh_oauth_client_session("cli_A", tokens.refresh_token))
+        == "auth.refresh_reused"
+    )
+    for token in (tokens.access_token, second.access_token):
+        with pytest.raises(ApiError) as dead:
+            h.fake.resolve_bearer(token)
+        assert dead.value.code == "auth.unauthenticated"
+
+
+async def test_the_scope_is_asked_of_the_caller_not_of_each_parent_read(
+    h: FakeM01Harness,
+) -> None:
+    """The placement in ``_decide`` owed a test since it was written.
+
+    A scope names the actions the *caller* may attempt. Judging it inside ``_steps_2_to_4`` would
+    re-apply it to each parent's ``<parent>.read``, so a key scoped to ``run.read`` on a run
+    reached through a shared workflow would be refused for not naming ``workflow.read`` -- which
+    such a scope has no reason to name.
+
+    Three measured facts were needed to build it, and two earlier attempts proved only that their
+    setup was wrong, an unscoped control being refused exactly the same way:
+
+    * the parent read asks ``workflow.read``, so the key's role must reach its ``min_role`` of
+      builder, and stay below admin or step 4 returns early;
+    * the share must grant ``workflow.read``, not the action being authorized;
+    * an API key's **subject is the key**, not the person who created it, so a share to the
+      owner's user id matches nothing.
+    """
+    owner = await _owner(h)
+    run = Target(ref=TargetRef(kind="run", id="run_one"), parents=(WF,))
+    await h.fake.register_resource(owner, WF)
+    _, value = await h.fake.create_api_key(
+        owner,
+        "k",
+        "builder",
+        h.now() + LATE,
+        scope=ApiKeyScope(actions=frozenset({"run.read"})),
+    )
+    key = h.fake.resolve_bearer(value)
+    subject = h.fake._credentials[key.credential_hash.get_secret_value()].subject_id
+    await h.share(WF, subject, ["workflow.read"])
+
+    # The scope names run.read and nothing else. The parent read must not be asked of it.
+    assert await _allows(h, key, "run.read", run)

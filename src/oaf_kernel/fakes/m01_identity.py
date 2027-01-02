@@ -330,6 +330,15 @@ class _Family:
     last_tenant_id: str
     revoked: bool = False
     client_id: str | None = None  # phase 5: set on an MCP OAuth client's chain
+    second_factor_satisfied: bool = False
+    """Phase 5: the tenant's two-factor **policy** was met, separately from ``second_factor_at``.
+
+    The two facts had been one field and they are not the same question. ``second_factor_at``
+    records *when*, and ``require_operator`` reads it as step-up recency, so a client chain must
+    not carry it. But ``_check_target_factor`` reads the same field to ask whether the policy was
+    met at all -- so leaving it None made a client chain in a two-factor tenant **unable to ever
+    refresh**, which is the state such an install spends its whole life in.
+    """
 
 
 @dataclass
@@ -1277,11 +1286,12 @@ class FakeIdentity:
         # re-applying it to ``<parent>.read`` would ask a "run workflow X only" scope to contain
         # ``workflow.read``, which it has no reason to.
         #
-        # **Not demonstrated by a failing test.** Moving the check into ``_steps_2_to_4`` leaves
-        # every test in ``test_m01_phase_5_fake.py`` green, because reaching the parent read needs a
-        # ``shareable`` action below admin on a target with parents *and* sharing that would
-        # otherwise permit it, which none of them sets up. The placement is the careful reading, not
-        # a fixed defect; a test that pins it is owed.
+        # Pinned by ``test_the_scope_is_asked_of_the_caller_not_of_each_parent_read``: moving the
+        # check into ``_steps_2_to_4`` fails it by name. It was written down as owed for a while
+        # first, because reaching the parent read needs a ``shareable`` action below admin on a
+        # target with parents *and* a share that would otherwise permit it, and two attempts at
+        # the setup were refused for unrelated reasons -- an unscoped control refused the same
+        # way each time, which is what said the test was wrong rather than the placement.
         if (
             spec is not None
             and row is not None
@@ -2058,11 +2068,15 @@ class FakeIdentity:
         family.client_id = client_id
         family.auth_time = signed_in.auth_time
         family.auth_method = signed_in.auth_method
-        # ``second_factor_at`` is deliberately NOT copied. It records *when* the factor was given,
-        # and ``require_operator`` reads it as step-up recency -- so copying it would hand a
-        # long-lived client chain a step-up the browser earned, for as long as the chain lives.
-        # The tenant's requirement is still enforced: ``_check_target_factor`` ran on the sign-in
-        # above, and runs again on every refresh.
+        # ``second_factor_at`` is deliberately NOT copied: it records *when*, and
+        # ``require_operator`` reads it as step-up recency, so copying it would hand a long-lived
+        # client chain a step-up the browser earned for as long as the chain lives. What the chain
+        # does inherit is that the tenant's **policy** was met, which is a different question and
+        # the one ``_check_target_factor`` asks -- without it a chain in a two-factor tenant could
+        # never refresh at all.
+        family.second_factor_satisfied = (
+            signed_in.second_factor_at is not None or signed_in.second_factor_satisfied
+        )
         access, expires_at = self._mint_session(family, ctx.tenant_id)
         return OAuthClientTokens(
             access_token=access,
@@ -2768,9 +2782,9 @@ class FakeIdentity:
         {
             # Asked *about* the key by M12, not an action by it.
             "rate_limit_for",
-            # Reads of the caller's own credential, which carry no authority of their own.
-            "current_credential_person",
-            "describe_users",
+            # Reads of the caller's own identity, which carry no authority of their own.
+            "getCurrentUser",
+            "listMyMemberships",
             # Rotating its own value: about the credential, not an action on the product, and it
             # cannot widen anything because the new key carries the same scope and limit.
             "rotateCurrentApiKey",
@@ -2781,13 +2795,15 @@ class FakeIdentity:
     #: credential, so without this it reached every session operation M1 has: creating API keys,
     #: changing two-factor settings, accepting invitations, operator step-up. A delegated client
     #: grant is not a sign-in, so the default is refusal and this names the exceptions.
+    #: Only names an operation actually passes to ``_admit`` or ``_kinds`` reaches either list. An
+    #: operation that passes none is refused, which is the safe direction and is how
+    #: ``describe_users`` and the other unnamed readers are already refused to both -- so do not
+    #: add a name here to document an intent: it would read as coverage and do nothing.
     CLIENT_SESSION_OPERATIONS = frozenset(
         {
-            "authorize",
-            "permitted_actions",
-            "current_credential_person",
-            "describe_users",
-            "logout",
+            # Reads of the signed-in person, which an MCP client needs and which grant nothing.
+            "getCurrentUser",
+            "listMyMemberships",
         }
     )
 
@@ -2867,7 +2883,7 @@ class FakeIdentity:
     def _check_target_factor(self, family: _Family, tenant_id: str) -> None:
         """ADR 0009 point 8: switch and refresh check the target's two-factor requirement against
         the family's method. An operator not yet enrolled is the first-admin exception instead."""
-        if family.second_factor_at is not None:
+        if family.second_factor_at is not None or family.second_factor_satisfied:
             return
         if not self._requires_factor(family.user_id, tenant_id):
             return
