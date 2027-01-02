@@ -181,16 +181,22 @@ class ActionSpec(BaseModel):
         "none", "bound_connection", "pinned_child", "own_run", "own_thread", "own_agent_knowledge"
     ] = "none"  # last two: ruling R13
     job_ok: bool = False  # admitted for a `job` credential (ADR 0006 A2)
-    targeted: bool = False
-    """Phase 5: whether this action is called with a ``Target``.
+    targeted: bool | None = None
+    """Phase 5: whether this action is called with a ``Target``. ``None`` means **undeclared**.
+
+    Three states on purpose, because two of them fail open. A plain ``bool`` defaulting to
+    ``False`` says "workspace-level" about every action nobody has looked at yet, and a scope's
+    ``targets`` would then not constrain them -- the unsafe direction, chosen by omission. ``None``
+    is refused under a scope naming ``targets``, so a module that has not declared it is told
+    rather than quietly widened.
 
     ``ApiKeyScope.targets`` constrains the actions that take a target, and **the action** says
     which those are -- not the presence of a ``target`` argument on one call. Inferring it from the
     call lets a caller defeat the restriction by omitting the target, so a scope with ``targets``
     refuses a targeted action presented without one.
 
-    Defaults to ``False``, which leaves a module that has not declared it exactly where it was: its
-    actions are governed by ``actions`` alone. A module turning this on narrows its own actions.
+    A scope with no ``targets`` is unaffected either way, which is every scope a module that has
+    not reached phase 5 can be given.
     """
 
 

@@ -45,8 +45,9 @@ ACTIONS = (
     ActionSpec(
         name="workflow.read", min_role="builder", shareable=True, reads_only=True, targeted=True
     ),
-    ActionSpec(name="member.list", min_role="viewer", reads_only=True),  # workspace-level
-    ActionSpec(name="tenant.settings", min_role="admin"),  # workspace-level
+    # Declared workspace-level, not left undeclared: ``None`` is refused under a targets scope.
+    ActionSpec(name="member.list", min_role="viewer", reads_only=True, targeted=False),
+    ActionSpec(name="tenant.settings", min_role="admin", targeted=False),
 )
 WF = TargetRef(kind="workflow", id="wf_one")
 OTHER_WF = TargetRef(kind="workflow", id="wf_two")
@@ -412,3 +413,66 @@ async def test_a_target_that_is_supplied_is_checked_whatever_the_action_declared
     # but a target handed over is still checked against the set
     assert await _allows(h, key, "member.list", Target(ref=WF))
     assert not await _allows(h, key, "member.list", Target(ref=OTHER_WF))
+
+
+async def test_an_undeclared_action_is_refused_under_a_targets_scope(h: FakeM01Harness) -> None:
+    """``targeted=None`` means the module has not said. Guessing "workspace-level" is the guess
+    that widens, so it is refused and the module is told."""
+    undeclared = ActionSpec(name="thing.poke", min_role="viewer")
+    assert undeclared.targeted is None
+    h.fake.declare_actions((*ACTIONS, undeclared))
+    key = await _key(
+        h, "owner", ApiKeyScope(actions=frozenset({"thing.poke"}), targets=frozenset({WF}))
+    )
+    assert not await _allows(h, key, "thing.poke", None)
+    # a scope naming no targets is unaffected: that is every pre-phase-5 scope
+    open_key = await _key(h, "owner", ApiKeyScope(actions=frozenset({"thing.poke"})))
+    assert await _allows(h, open_key, "thing.poke", None)
+
+
+async def test_the_scoped_key_gate_is_on_every_door_not_just_the_admin_ones(
+    h: FakeM01Harness,
+) -> None:
+    """Eleven operations reach the credential row through ``_kinds`` without going through
+    ``_admit``, so a gate in ``_admit`` is not on their path at all."""
+    scoped = await _key(h, "owner", ApiKeyScope(actions=frozenset({"run.read"})))
+    # mint_buyer_api_key and revoke_tenant_credentials_for take the _kinds path, not _admit
+    assert await error_code(h.fake.mint_buyer_api_key(scoped, "lc_1")) == "auth.forbidden"
+    assert (
+        await error_code(h.fake.revoke_tenant_credentials_for(scoped, "lc_1")) == "auth.forbidden"
+    )
+    # and one that goes through _admit, so the test covers both doors
+    assert await error_code(h.fake.list_api_keys(scoped)) == "auth.forbidden"
+
+
+async def test_an_mcp_clients_session_is_not_a_sign_in(h: FakeM01Harness) -> None:
+    """Its access token is a ``session`` credential, so without a gate it reached every session
+    operation M1 has: creating keys, changing two-factor settings, operator step-up."""
+    tokens = await _oauth(h)
+    client_ctx = h.fake.resolve_bearer(tokens.access_token)
+    assert (
+        await error_code(h.fake.create_api_key(client_ctx, "k", "viewer", None)) == "auth.forbidden"
+    )
+    assert await error_code(h.fake.require_operator(client_ctx)) == "auth.forbidden"
+
+
+async def test_a_client_chain_does_not_inherit_the_browsers_step_up(h: FakeM01Harness) -> None:
+    """``second_factor_at`` records *when*, and require_operator reads it as recency: copying it
+    would hand a long-lived chain a step-up the browser earned, for as long as the chain lives."""
+    ctx = await _owner(h)
+    # Give the BROWSER sign-in a real step-up, or the assertion below passes for the wrong reason:
+    # copying a None teaches nothing. Measured -- without this the mutation that copies the field
+    # survives, because both sides are None.
+    signed_in = h.fake._families[
+        h.fake._credentials[ctx.credential_hash.get_secret_value()].family_id or ""
+    ]
+    signed_in.second_factor_at = h.fake.now()
+    assert signed_in.second_factor_at is not None
+
+    tokens = await h.fake.issue_oauth_client_session(ctx, "cli_A")
+    client_ctx = h.fake.resolve_bearer(tokens.access_token)
+    row = h.fake._credentials[client_ctx.credential_hash.get_secret_value()]
+    family = h.fake._families[row.family_id or ""]
+    assert family.client_id == "cli_A"  # it IS a client chain
+    assert family.auth_method == signed_in.auth_method  # it DOES inherit how they signed in
+    assert family.second_factor_at is None  # and it does NOT inherit the step-up

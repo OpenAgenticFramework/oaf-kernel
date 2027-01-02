@@ -1449,8 +1449,10 @@ class FakeIdentity:
             return True
         if target is None:
             # A **targeted** action presented without its target is refused, or a caller defeats the
-            # restriction by omitting it. An untargeted one is governed by ``actions`` alone.
-            return not spec.targeted
+            # restriction by omitting it. One declared workspace-level is governed by ``actions``
+            # alone. ``None`` is undeclared and refused: the module has not said, and guessing
+            # "workspace-level" is the guess that widens.
+            return spec.targeted is False
         # A target that is here is checked, whatever the action declared. ``targeted`` decides only
         # what a *missing* target means: reading it the other way round fails **open**, and since
         # it defaults to ``False`` that would be every action of every module that has not declared
@@ -2056,7 +2058,11 @@ class FakeIdentity:
         family.client_id = client_id
         family.auth_time = signed_in.auth_time
         family.auth_method = signed_in.auth_method
-        family.second_factor_at = signed_in.second_factor_at
+        # ``second_factor_at`` is deliberately NOT copied. It records *when* the factor was given,
+        # and ``require_operator`` reads it as step-up recency -- so copying it would hand a
+        # long-lived client chain a step-up the browser earned, for as long as the chain lives.
+        # The tenant's requirement is still enforced: ``_check_target_factor`` ran on the sign-in
+        # above, and runs again on every refresh.
         access, expires_at = self._mint_session(family, ctx.tenant_id)
         return OAuthClientTokens(
             access_token=access,
@@ -2728,11 +2734,30 @@ class FakeIdentity:
             raise _err("auth.unauthenticated")
         return row
 
-    def _kinds(self, ctx: TenantContext, kinds: set[str]) -> _Credential:
-        """The kind check, then the live credential row behind ctx, in ctx's own tenant."""
+    def _kinds(self, ctx: TenantContext, kinds: set[str], operation: str = "") -> _Credential:
+        """The kind check, then the live credential row behind ctx, in ctx's own tenant.
+
+        Phase 5's two narrowings live here rather than in ``_admit``, because eleven operations
+        call this directly and a gate in ``_admit`` is simply not on their path. An unnamed
+        ``operation`` is refused by both, which is the safe direction: a caller that has not said
+        which operation it is cannot be in either allowlist.
+        """
         if ctx.credential not in kinds:
             raise _err("auth.credential_kind_not_accepted")
-        return self._row(ctx)
+        row = self._row(ctx)
+        self._phase_5_narrowings(row, operation)
+        return row
+
+    def _phase_5_narrowings(self, row: _Credential, operation: str) -> None:
+        """A scoped key, and an MCP client's session, each reach less than the kind suggests."""
+        if row.kind == "api_key" and operation not in self.SCOPED_KEY_OPERATIONS:
+            key = self._api_keys.get(row.subject_id)
+            if key is not None and key.scope is not None:
+                raise _err("auth.forbidden")
+        if row.kind == "session" and operation not in self.CLIENT_SESSION_OPERATIONS:
+            family = self._families.get(row.family_id or "")
+            if family is not None and family.client_id is not None:
+                raise _err("auth.forbidden")
 
     #: Phase 5: M1's own operations a **scoped** key may still call. Everything else is refused,
     #: because an ``ApiKeyScope`` names declared actions and no M1 operation is one -- so a scope
@@ -2752,13 +2777,23 @@ class FakeIdentity:
         }
     )
 
+    #: Phase 5: what an **MCP client's** session reaches. Its access token is a ``session``
+    #: credential, so without this it reached every session operation M1 has: creating API keys,
+    #: changing two-factor settings, accepting invitations, operator step-up. A delegated client
+    #: grant is not a sign-in, so the default is refusal and this names the exceptions.
+    CLIENT_SESSION_OPERATIONS = frozenset(
+        {
+            "authorize",
+            "permitted_actions",
+            "current_credential_person",
+            "describe_users",
+            "logout",
+        }
+    )
+
     def _admit(self, ctx: TenantContext, operation: str, kinds: set[str]) -> _Credential:
         """Kind check, a live row, and the first-admin exception for every other operation."""
-        row = self._kinds(ctx, kinds)
-        if row.kind == "api_key" and operation not in self.SCOPED_KEY_OPERATIONS:
-            key = self._api_keys.get(row.subject_id)
-            if key is not None and key.scope is not None:
-                raise _err("auth.forbidden")
+        row = self._kinds(ctx, kinds, operation)
         if (
             row.kind == "session"
             and operation not in ENROLMENT_OPERATIONS
