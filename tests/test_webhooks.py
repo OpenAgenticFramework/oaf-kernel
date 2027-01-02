@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""``oaf_kernel.webhooks``: the outbound delivery signature both SDKs test against."""
+
+import json
+import unittest
+
+from oaf_kernel.webhooks import DEFAULT_TOLERANCE_SECONDS, sign_payload, verify_payload
+
+SECRET = b"whsec_a_test_secret"
+OTHER = b"whsec_a_different_secret"
+BODY = b'{"event":"run.finished","run_id":"run_01"}'
+T = 1_700_000_000
+
+
+def reason(cm: unittest.case._AssertRaisesContext) -> str:  # type: ignore[type-arg]
+    return str(cm.exception)
+
+
+class RoundTrip(unittest.TestCase):
+    def test_a_signature_verifies_the_body_it_was_made_for(self) -> None:
+        verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, T), T)
+
+    def test_the_header_has_the_documented_shape(self) -> None:
+        self.assertRegex(sign_payload(SECRET, BODY, T), r"^t=1700000000,v1=[0-9a-f]{64}$")
+
+    def test_an_empty_body_still_round_trips(self) -> None:
+        verify_payload(SECRET, b"", sign_payload(SECRET, b"", T), T)
+
+    def test_signing_is_deterministic(self) -> None:
+        self.assertEqual(sign_payload(SECRET, BODY, T), sign_payload(SECRET, BODY, T))
+
+    def test_a_different_secret_gives_a_different_signature(self) -> None:
+        self.assertNotEqual(sign_payload(SECRET, BODY, T), sign_payload(OTHER, BODY, T))
+
+
+class Refuses(unittest.TestCase):
+    def test_a_stale_delivery_is_expired(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, h, T + DEFAULT_TOLERANCE_SECONDS + 1)
+        self.assertEqual(reason(cm), "expired")
+
+    def test_a_delivery_dated_into_the_future_is_expired_too(self) -> None:
+        """Clock skew is symmetric; a future timestamp is not more trustworthy than a past one."""
+        h = sign_payload(SECRET, BODY, T)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, h, T - DEFAULT_TOLERANCE_SECONDS - 1)
+        self.assertEqual(reason(cm), "expired")
+
+    def test_the_window_edge_is_inclusive_on_both_sides(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        verify_payload(SECRET, BODY, h, T + DEFAULT_TOLERANCE_SECONDS)
+        verify_payload(SECRET, BODY, h, T - DEFAULT_TOLERANCE_SECONDS)
+
+    def test_a_re_serialised_body_does_not_verify(self) -> None:
+        """The signature covers the bytes sent, so a receiver that re-encodes gets mismatch.
+
+        This is the case the contract names: the two payloads below are the same object and
+        different bytes, and only one of them was signed.
+        """
+        payload = {"event": "run.finished", "run_id": "run_01"}
+        original = json.dumps(payload, separators=(",", ":")).encode()
+        respaced = json.dumps(payload).encode()  # stdlib default is ", " and ": "
+        self.assertNotEqual(original, respaced)
+        h = sign_payload(SECRET, original, T)
+        verify_payload(SECRET, original, h, T)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, respaced, h, T)
+        self.assertEqual(reason(cm), "mismatch")
+
+    def test_reordered_keys_do_not_verify(self) -> None:
+        a = b'{"a":1,"b":2}'
+        b = b'{"b":2,"a":1}'
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, b, sign_payload(SECRET, a, T), T)
+        self.assertEqual(reason(cm), "mismatch")
+
+    def test_a_wrong_secret_is_a_mismatch(self) -> None:
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(OTHER, BODY, sign_payload(SECRET, BODY, T), T)
+        self.assertEqual(reason(cm), "mismatch")
+
+    def test_a_tampered_body_is_a_mismatch(self) -> None:
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY + b" ", sign_payload(SECRET, BODY, T), T)
+        self.assertEqual(reason(cm), "mismatch")
+
+
+class TimestampIsSigned(unittest.TestCase):
+    """The replay defence: editing ``t`` to look fresh must break the digest."""
+
+    def test_moving_the_timestamp_forward_invalidates_the_signature(self) -> None:
+        digest = sign_payload(SECRET, BODY, T).split("v1=")[1]
+        forged = f"t={T + 10_000},v1={digest}"
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, forged, T + 10_000)
+        self.assertEqual(reason(cm), "mismatch")
+
+    def test_two_timestamps_give_two_digests(self) -> None:
+        self.assertNotEqual(
+            sign_payload(SECRET, BODY, T).split("v1=")[1],
+            sign_payload(SECRET, BODY, T + 1).split("v1=")[1],
+        )
+
+
+class Malformed(unittest.TestCase):
+    def bad(self, header: str) -> None:
+        with self.assertRaises(ValueError, msg=header) as cm:
+            verify_payload(SECRET, BODY, header, T)
+        self.assertEqual(reason(cm), "malformed", msg=header)
+
+    def test_structurally_broken_headers(self) -> None:
+        good = sign_payload(SECRET, BODY, T)
+        digest = good.split("v1=")[1]
+        for header in (
+            "",
+            "garbage",
+            f"v1={digest}",  # no t
+            f"t={T}",  # no v1
+            f"t={T},v1={digest},t={T}",  # repeated t
+            f"t={T},v1={digest},v1={digest}",  # repeated v1
+            f"t={T},v1=",  # empty digest
+            f"t=,v1={digest}",  # empty t
+        ):
+            self.bad(header)
+
+    def test_timestamps_that_int_would_accept_but_nobody_signed(self) -> None:
+        """``int()`` reads all of these; only plain digits were ever signed."""
+        digest = sign_payload(SECRET, BODY, T).split("v1=")[1]
+        for raw in (
+            "1_700000000",
+            "+1700000000",
+            "-1700000000",
+            " 1700000000",
+            "0x65",
+            "１７００",
+            "1.0",
+            "1e9",
+        ):
+            self.bad(f"t={raw},v1={digest}")
+
+    def test_whitespace_around_a_token_is_tolerated_but_not_inside_one(self) -> None:
+        """`t=1, v1=x` is an ordinary comma-separated header and is accepted.
+
+        The asymmetry is deliberate and worth stating: a space *before* the digits sits inside
+        the value (`t= 1`) and is refused, while one at the end of the last token (`t=1 `) is
+        optional whitespace the token strip removes, exactly as an HTTP parser would. Only the
+        second is tolerated, and neither changes which bytes were signed.
+        """
+        h = sign_payload(SECRET, BODY, T)
+        verify_payload(SECRET, BODY, h.replace(",", ", "), T)
+        verify_payload(SECRET, BODY, f"  {h}  ", T)
+        verify_payload(SECRET, BODY, f"t={T} ,v1={h.split('v1=')[1]}", T)
+        self.bad(f"t= {T},v1={h.split('v1=')[1]}")
+
+    def test_digests_of_the_wrong_shape(self) -> None:
+        digest = sign_payload(SECRET, BODY, T).split("v1=")[1]
+        for raw in (digest[:-1], digest + "a", digest.upper(), "z" * 64, digest[:63] + "g"):
+            self.bad(f"t={T},v1={raw}")
+
+    def test_an_unknown_key_is_ignored_so_a_later_version_can_be_added(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        verify_payload(SECRET, BODY, f"{h},v2=anything", T)
+
+
+class CheckOrder(unittest.TestCase):
+    def test_a_bad_digest_on_a_stale_timestamp_reports_mismatch_not_expired(self) -> None:
+        """Otherwise the reason leaks whether a chosen timestamp was inside the window."""
+        digest = sign_payload(OTHER, BODY, T).split("v1=")[1]
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, f"t={T},v1={digest}", T + 100_000)
+        self.assertEqual(reason(cm), "mismatch")
+
+
+class Arguments(unittest.TestCase):
+    def test_tolerance_zero_accepts_only_the_exact_second(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        verify_payload(SECRET, BODY, h, T, tolerance=0)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, h, T + 1, tolerance=0)
+        self.assertEqual(reason(cm), "expired")
+
+    def test_a_negative_tolerance_is_refused_rather_than_refusing_everything(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, h, T, tolerance=-1)
+        self.assertIn("non-negative", reason(cm))
+
+    def test_signing_refuses_a_timestamp_that_is_not_whole_seconds(self) -> None:
+        for bad in (1.0, "1700000000", None, True):
+            with self.assertRaises(TypeError, msg=repr(bad)):
+                sign_payload(SECRET, BODY, bad)  # type: ignore[arg-type]
+
+    def test_signing_refuses_a_negative_timestamp(self) -> None:
+        with self.assertRaises(ValueError):
+            sign_payload(SECRET, BODY, -1)
+
+    def test_the_default_tolerance_is_five_minutes(self) -> None:
+        self.assertEqual(DEFAULT_TOLERANCE_SECONDS, 300)
+
+
+if __name__ == "__main__":
+    unittest.main()
