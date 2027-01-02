@@ -185,6 +185,28 @@ class CanonicalSpelling(unittest.TestCase):
         self.assertEqual(reason(cm), "malformed")
 
 
+class SignerAndVerifierAgree(unittest.TestCase):
+    """A header the signer emits must be one the verifier accepts. No exceptions."""
+
+    def test_every_timestamp_the_signer_accepts_round_trips(self) -> None:
+        for t in (0, 1, 999, T, 10**18, 10**19 - 1, 10**19):
+            verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, t), t, tolerance=0)
+
+    def test_the_signer_refuses_what_the_verifier_would_call_malformed(self) -> None:
+        """Before this, sign_payload(.., 10**20) produced a header it could not verify."""
+        with self.assertRaises(ValueError):
+            sign_payload(SECRET, BODY, 10**20)
+
+    def test_the_boundary_is_the_same_on_both_sides(self) -> None:
+        widest = int("9" * 20)
+        verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, widest), widest, tolerance=0)
+        with self.assertRaises(ValueError):
+            sign_payload(SECRET, BODY, widest + 1)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, f"t={widest + 1},v1={'0' * 64}", T)
+        self.assertEqual(reason(cm), "malformed")
+
+
 class NotWholeSeconds(unittest.TestCase):
     """NaN compares false against every bound, so it would switch expiry off entirely."""
 

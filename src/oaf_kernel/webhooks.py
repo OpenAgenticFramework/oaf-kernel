@@ -32,6 +32,19 @@ _MAX_T_DIGITS = 20
 """Longer than any unix second this side of the heat death, and short of int()'s own limit."""
 
 
+def _check_t(t: int) -> None:
+    """The rule both halves obey, in one place so they cannot drift apart.
+
+    ``sign_payload`` and ``verify_payload`` have to agree about which timestamps exist: a
+    signer that emits a header its own verifier calls ``malformed`` is worse than either bound
+    alone, because the round trip is the one property every caller assumes.
+    """
+    if isinstance(t, bool) or not isinstance(t, int):
+        raise TypeError("t is a unix timestamp in whole seconds")
+    if t < 0 or len(str(t)) > _MAX_T_DIGITS:
+        raise ValueError("t is a unix timestamp in whole seconds")
+
+
 def _digest(secret: bytes, body: bytes, t: int) -> str:
     return hmac.new(secret, f"{t}.".encode() + body, sha256).hexdigest()
 
@@ -42,10 +55,7 @@ def sign_payload(secret: bytes, body: bytes, t: int) -> str:
     ``t`` must be a non-negative integer of seconds. ``body`` is the exact bytes that will be
     sent; callers must not re-encode it afterwards.
     """
-    if isinstance(t, bool) or not isinstance(t, int):
-        raise TypeError("t is a unix timestamp in whole seconds")
-    if t < 0:
-        raise ValueError("t is a unix timestamp in whole seconds")
+    _check_t(t)
     return f"t={t},v1={_digest(secret, body, t)}"
 
 
