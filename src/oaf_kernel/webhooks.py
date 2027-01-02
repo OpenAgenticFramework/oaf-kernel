@@ -54,9 +54,13 @@ def _check_t(t: int) -> int:
     """
     if isinstance(t, bool) or not isinstance(t, int):
         raise TypeError("t is a unix timestamp in whole seconds")
+    # Coerce first, then check. A subclass may override __int__ as well as __str__, so checking
+    # the argument and returning int(t) would validate one number and hand back another: an int
+    # subclass returning -1 from __int__ made the signer write t=-1.
+    t = int(t)
     if not 0 <= t <= _MAX_T:
         raise ValueError("t is a unix timestamp in whole seconds")
-    return int(t)
+    return t
 
 
 def _digest(secret: bytes, body: bytes, t: int) -> str:
@@ -77,9 +81,9 @@ def sign_payload(secret: bytes, body: bytes, t: int) -> str:
 
 _HEADER_RE = re.compile(
     r"^t=(?P<t>0|[1-9][0-9]{0,19}),v1=(?P<v1>[0-9a-f]{64})"
-    r"(?:,(?!t=|v1=)[a-z][a-z0-9]*=[^,]*)*$"
+    r"(?:,(?!t=|v1=)[a-z][a-z0-9]*=[\x21-\x2b\x2d-\x7e]*)*\Z"
 )
-"""The only header spelling that exists.
+r"""The only header spelling that exists.
 
 Anchored, ordered and exact, which is the point: every tolerance a parser offers is another
 pair of byte strings that share one signature, and this header is one we generate ourselves,
@@ -88,7 +92,13 @@ leading zero, at most 20 digits, 64 lowercase hex, and ``t`` and ``v1`` each exa
 
 The trailing group admits further ``key=value`` parameters so a future ``v2`` can be added
 beside ``v1`` without this refusing the deliveries of senders that have adopted it. Its
-lookahead keeps ``t`` and ``v1`` out of that group, so a repeated key cannot arrive through it.
+lookahead keeps ``t`` and ``v1`` out of that group, so a repeated key cannot arrive through it,
+and its value is printable ASCII without a comma, so the whitespace this pattern refuses in the
+mandatory fields cannot walk back in through an extension.
+
+It ends ``\Z`` and not ``$``. In Python ``$`` also matches immediately **before** a final
+newline, so ``$`` would accept a header with ``\n`` on the end: one more pair of byte strings
+sharing a signature, arriving through the one character that is easiest to append by accident.
 
 The digit shape here and ``_check_t``'s numeric bound have to describe the same set of
 timestamps, or the signer would emit a header this refuses. They are not one expression
@@ -154,8 +164,8 @@ def verify_payload(
         raise TypeError("now is a unix timestamp in whole seconds")
     if isinstance(tolerance, bool) or not isinstance(tolerance, int):
         raise TypeError("tolerance is a whole number of seconds")
-    if tolerance < 0:
-        raise ValueError("tolerance is a non-negative number of seconds")
+    if now < 0 or tolerance < 0:
+        raise ValueError("now and tolerance are non-negative numbers of seconds")
     t, v1 = _parse(header)
     if not hmac.compare_digest(_digest(secret, body, t), v1):
         raise ValueError("mismatch")

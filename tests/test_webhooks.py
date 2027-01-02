@@ -4,6 +4,8 @@
 """``oaf_kernel.webhooks``: the outbound delivery signature both SDKs test against."""
 
 import enum
+import hashlib
+import hmac
 import json
 import unittest
 
@@ -23,6 +25,47 @@ T = 1_700_000_000
 
 def reason(cm: unittest.case._AssertRaisesContext) -> str:  # type: ignore[type-arg]
     return str(cm.exception)
+
+
+class AgainstAnIndependentOracle(unittest.TestCase):
+    """The one test that is not self-consistent with the implementation.
+
+    Every other test here signs with this module and verifies with this module, so the two
+    halves can only agree. Replacing the construction with
+    ``hmac.new(secret, body + f".{t}".encode(), sha256)`` passed all forty-six of them: a
+    scheme that is internally consistent and wrong on the wire, which is the one failure a
+    suite like this cannot see. The vectors below were produced outside Python, with
+
+        printf '1700000000.{"event":"run.finished"}' |
+            openssl dgst -sha256 -hmac "whsec_test" -r
+
+    so they pin the construction itself, not merely its agreement with the verifier. If one of
+    these ever fails, the wire format has changed and every SDK and every subscriber's endpoint
+    needs telling; do not update the constant to match the code.
+    """
+
+    VECTORS = (
+        (
+            b"whsec_test",
+            b'{"event":"run.finished"}',
+            1700000000,
+            "22b7ae6dad50ff6224b02945c874b316f585b557d161f68b5a6e9347972d5112",
+        ),
+    )
+
+    def test_the_digest_matches_one_computed_outside_this_module(self) -> None:
+        for secret, body, t, expected in self.VECTORS:
+            self.assertEqual(sign_payload(secret, body, t), f"t={t},v1={expected}")
+
+    def test_the_message_is_the_timestamp_then_a_dot_then_the_body(self) -> None:
+        """Stated as the construction rather than as a digest, so the order is pinned too."""
+        secret, body, t, expected = self.VECTORS[0]
+        self.assertEqual(
+            hmac.new(secret, f"{t}.".encode() + body, hashlib.sha256).hexdigest(), expected
+        )
+        self.assertNotEqual(
+            hmac.new(secret, body + f".{t}".encode(), hashlib.sha256).hexdigest(), expected
+        )
 
 
 class RoundTrip(unittest.TestCase):
@@ -326,6 +369,46 @@ class NotWholeSeconds(unittest.TestCase):
         h = sign_payload(SECRET, BODY, T)
         with self.assertRaises(TypeError):
             verify_payload(SECRET, BODY, h, float(T))  # type: ignore[arg-type]
+
+
+class ArgumentFaultsTheDocstringPromised(unittest.TestCase):
+    def test_a_negative_clock_is_refused(self) -> None:
+        """The docstring called this an argument fault before the code checked for it."""
+        h = sign_payload(SECRET, BODY, 0)
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, h, -1)
+        self.assertIn("non-negative", reason(cm))
+
+    def test_an_int_subclass_cannot_move_the_value_after_it_is_checked(self) -> None:
+        """__int__ can differ from the object checked, so coercion has to come first."""
+
+        class Timestamp(int):
+            def __int__(self) -> int:
+                return -1
+
+        with self.assertRaises(ValueError):
+            sign_payload(SECRET, BODY, Timestamp(1))
+
+
+class HeaderTailIsStrictToo(unittest.TestCase):
+    def test_a_trailing_newline_does_not_verify(self) -> None:
+        r"""Python's `$` also matches before a final newline; the pattern ends `\Z`."""
+        h = sign_payload(SECRET, BODY, T)
+        for suffix in ("\n", "\r\n", "\n\n"):
+            with self.assertRaises(ValueError) as cm:
+                verify_payload(SECRET, BODY, h + suffix, T)
+            self.assertEqual(reason(cm), "malformed")
+
+    def test_whitespace_cannot_return_through_an_extension_value(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        for suffix in (",v2=\xa0", ",v2=\u2028", ",v2=\x1c", ",v2=x\r\n", ",v2=a b"):
+            with self.assertRaises(ValueError) as cm:
+                verify_payload(SECRET, BODY, h + suffix, T)
+            self.assertEqual(reason(cm), "malformed")
+
+    def test_an_empty_extension_value_is_still_accepted(self) -> None:
+        """`v2=` with nothing after it is a present-but-empty parameter, not a broken header."""
+        verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, T) + ",v2=", T)
 
 
 class EmptySecret(unittest.TestCase):
