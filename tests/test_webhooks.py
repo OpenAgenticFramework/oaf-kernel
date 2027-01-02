@@ -165,6 +165,59 @@ class Malformed(unittest.TestCase):
         verify_payload(SECRET, BODY, f"{h},v2=anything", T)
 
 
+class CanonicalSpelling(unittest.TestCase):
+    """Two header spellings must never share one signature."""
+
+    def test_a_leading_zero_does_not_verify_a_signature_made_without_one(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        digest = h.split("v1=")[1]
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, f"t=0{T},v1={digest}", T)
+        self.assertEqual(reason(cm), "malformed")
+
+    def test_zero_itself_is_still_a_timestamp(self) -> None:
+        verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, 0), 0)
+
+    def test_a_timestamp_longer_than_int_will_parse_says_malformed(self) -> None:
+        """Past 4300 digits int() raises its own ValueError, which is not one of the reasons."""
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(SECRET, BODY, f"t={'1' * 5000},v1={'0' * 64}", T)
+        self.assertEqual(reason(cm), "malformed")
+
+
+class NotWholeSeconds(unittest.TestCase):
+    """NaN compares false against every bound, so it would switch expiry off entirely."""
+
+    def test_a_nan_tolerance_is_refused_rather_than_disabling_expiry(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        with self.assertRaises(TypeError):
+            verify_payload(SECRET, BODY, h, T, tolerance=float("nan"))  # type: ignore[arg-type]
+
+    def test_a_nan_clock_is_refused_rather_than_disabling_expiry(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        with self.assertRaises(TypeError):
+            verify_payload(SECRET, BODY, h, float("nan"))  # type: ignore[arg-type]
+
+    def test_a_float_clock_is_refused_even_when_it_is_a_whole_number(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        with self.assertRaises(TypeError):
+            verify_payload(SECRET, BODY, h, float(T))  # type: ignore[arg-type]
+
+
+class KnownLimit(unittest.TestCase):
+    def test_a_delivery_replays_freely_inside_the_window(self) -> None:
+        """Recorded on purpose, not an oversight.
+
+        A signature is a statement about bytes, not about how many times they arrive, so the
+        window bounds how long a replay stays useful and nothing else. A receiver that must not
+        act twice needs idempotency on the delivery id. If this ever starts raising, that is a
+        deliberate change of contract and the SDKs need telling.
+        """
+        h = sign_payload(SECRET, BODY, T)
+        for offset in (0, 1, DEFAULT_TOLERANCE_SECONDS):
+            verify_payload(SECRET, BODY, h, T + offset)
+
+
 class CheckOrder(unittest.TestCase):
     def test_a_bad_digest_on_a_stale_timestamp_reports_mismatch_not_expired(self) -> None:
         """Otherwise the reason leaks whether a chosen timestamp was inside the window."""

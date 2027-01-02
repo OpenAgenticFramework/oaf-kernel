@@ -28,6 +28,9 @@ __all__ = ["DEFAULT_TOLERANCE_SECONDS", "sign_payload", "verify_payload"]
 DEFAULT_TOLERANCE_SECONDS = 300
 """How far ``t`` may sit from the receiver's clock, in seconds, in **either** direction."""
 
+_MAX_T_DIGITS = 20
+"""Longer than any unix second this side of the heat death, and short of int()'s own limit."""
+
 
 def _digest(secret: bytes, body: bytes, t: int) -> str:
     return hmac.new(secret, f"{t}.".encode() + body, sha256).hexdigest()
@@ -72,7 +75,17 @@ def _parse(header: str) -> tuple[int, str]:
     # `str.isdigit` rather than a bare `int()`: int() accepts "1_700" as 1700, a leading "+",
     # surrounding whitespace and unicode digits, so it would read several spellings of a
     # timestamp as the same number while only one of them was signed.
-    if not raw_t.isascii() or not raw_t.isdigit():
+    # `str.isdigit` rather than a bare `int()`: int() accepts "1_700" as 1700, a leading "+",
+    # surrounding whitespace and unicode digits, so it would read several spellings of a
+    # timestamp as the same number while only one of them was signed. The length bound is for
+    # the same reason one layer down: past 4300 digits int() raises its own ValueError, whose
+    # message is not one of this function's three reasons.
+    if not raw_t.isascii() or not raw_t.isdigit() or len(raw_t) > _MAX_T_DIGITS:
+        raise ValueError("malformed")
+    # A leading zero is the same canonicalisation fault again: "01700000000" and "1700000000"
+    # are different header bytes that int() maps to one number, so a signature over one would
+    # verify the other. Only the spelling that was signed is accepted.
+    if len(raw_t) > 1 and raw_t[0] == "0":
         raise ValueError("malformed")
     if not v1 or not v1.isascii() or len(v1) != 64 or not all(c in "0123456789abcdef" for c in v1):
         raise ValueError("malformed")
@@ -96,10 +109,23 @@ def verify_payload(
       a stale delivery **and** one dated past the window into the future; both mean the sender's
       clock and ours disagree by more than the window allows, and neither is safe to accept.
 
+    **This does not stop a replay inside the window.** A captured delivery verifies on every
+    submission until ``t`` falls outside ``tolerance``, by construction: a signature is a
+    statement about bytes, not about how many times they arrive. A receiver that must not act
+    twice needs its own idempotency on the delivery id, and this helper gives it no help with
+    that. The window bounds how long a replay stays useful, nothing more.
+
     The digest is checked **before** the clock. A caller holding no valid secret therefore
     cannot use the difference between ``expired`` and ``mismatch`` to learn whether a timestamp
     it chose was inside the window.
     """
+    # Not just `< 0`: a float NaN compares false against every bound, so `nan < 0` passes the
+    # guard and `abs(now - t) > nan` is false, which silently disables expiry altogether. The
+    # annotations say int; nothing enforces them at runtime, so this does.
+    if isinstance(now, bool) or not isinstance(now, int):
+        raise TypeError("now is a unix timestamp in whole seconds")
+    if isinstance(tolerance, bool) or not isinstance(tolerance, int):
+        raise TypeError("tolerance is a whole number of seconds")
     if tolerance < 0:
         raise ValueError("tolerance is a non-negative number of seconds")
     t, v1 = _parse(header)
