@@ -3,6 +3,7 @@
 
 """Runs ``M12OutboundWebhooksSuite`` against ``FakeOutboundWebhooks``."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -54,7 +55,14 @@ class TestM12WebhooksFake(M12OutboundWebhooksSuite):
 async def test_the_retry_schedule_is_the_contracts_and_ends_failed(
     harness: FakeWebhooksHarness,
 ) -> None:
-    """Nine attempts at the cumulative delays, then ``failed`` and no tenth."""
+    """Nine attempts at the cumulative delays, then ``failed`` and no tenth.
+
+    The expected times are derived from ``RETRY_DELAYS`` rather than retyped, so this test alone
+    would stay green if every delay became one second. That is deliberate: what it checks is the
+    cumulative arithmetic and the stop, and the concrete values are pinned separately by
+    ``TestTheRetrySchedule`` in ``tests/test_m12_phase5_types.py``, which fails when any delay
+    moves. Retyping them here would give two places to update and no extra coverage.
+    """
     harness.webhooks.subscribe("A", "https://down.test/h", ["run.run.succeeded"])
     harness.webhooks.fail_target("https://down.test/h", 99)
     await harness.webhooks.deliver(_run_event("7"))
@@ -272,8 +280,115 @@ def test_resending_another_tenants_delivery_answers_not_found(
     ctx_a = asyncio.run(harness.context("A", "session", "owner"))
     with pytest.raises(ApiError) as unknown:
         asyncio.run(harness.webhooks.resend(ctx_a, "whd_does_not_exist"))
-    assert unknown.value.code == caught.value.code, "an unknown id must answer the same way"
+    assert (unknown.value.code, unknown.value.status) == (
+        caught.value.code,
+        caught.value.status,
+    ), "an unknown id must answer the same way, status included"
 
     # control: the owning tenant can resend it.
     again = asyncio.run(harness.webhooks.resend(ctx_a, delivery.id))
     assert again.resend_of == delivery.id
+
+
+def test_a_delivery_queued_before_a_410_is_not_sent_after_it(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """Deactivating the subscription stops the deliveries already in the queue.
+
+    A 410 arrives on one delivery while others are waiting. Checking the subscription only in
+    ``deliver`` leaves those already queued, and the second one was delivered successfully to an
+    endpoint that had just said it was gone.
+    """
+    import asyncio
+
+    sub = harness.webhooks.subscribe("A", "https://gone.test/h", ["run.run.succeeded"])
+    harness.webhooks.fail_target("https://gone.test/h", 1, status=410)
+    asyncio.run(harness.webhooks.deliver(_run_event("1")))
+    asyncio.run(harness.webhooks.deliver(_run_event("2")))
+    harness.webhooks.advance(timedelta(0))
+
+    assert harness.webhooks.subscription(sub.id).active is False
+    assert {d.status for d in harness.webhooks.deliveries()} == {"dropped"}
+    second = [d for d in harness.webhooks.deliveries() if d.event_id == "2"][0]
+    assert [a.outcome for a in harness.webhooks.attempts(second.id)] == ["dropped"]
+
+
+def test_a_payload_field_cannot_overwrite_the_envelope_or_smuggle_an_object(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """The envelope wins, and a key ending ``_id`` is admitted by type as well as by name.
+
+    Two ways the name-based filter leaked before. A payload ``tenant_id`` overwrote the envelope's,
+    so a subscriber was told the wrong tenant, which is worse than being told nothing. And
+    ``secret_id={"password": "SECRET"}`` ends in ``_id``, so the whole object went through.
+    """
+    import asyncio
+
+    from oaf_kernel.events import Event
+
+    harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
+    # Built directly rather than through ``_run_event``: the helper takes the event id as its own
+    # argument, so a payload key of that name cannot be passed through it.
+    asyncio.run(
+        harness.webhooks.deliver(
+            Event(
+                id="7",
+                tenant_id="A",
+                type="run.run.succeeded",
+                time=datetime(2027, 1, 1, tzinfo=UTC),
+                actor=Actor(kind="job", id="job_1"),
+                payload={
+                    "run_id": "run_1",
+                    "tenant_id": "SOMEONE_ELSE",
+                    "event_id": "SPOOFED",
+                    "secret_id": {"password": "SECRET"},
+                    "nested_id": ["SECRET"],
+                    "flag_id": True,
+                },
+            )
+        )
+    )
+    (delivery,) = harness.webhooks.deliveries()
+    body = harness.webhooks.sent_body(delivery.id)
+
+    assert body["tenant_id"] == "A"
+    assert body["event_id"] == "7"
+    assert body["run_id"] == "run_1"
+    for smuggled in ("secret_id", "nested_id", "flag_id"):
+        assert smuggled not in body, f"{smuggled} reached a subscriber"
+    assert "SECRET" not in json.dumps(body)
+
+
+def test_every_attempt_is_signed_at_the_time_it_is_sent(
+    harness: FakeWebhooksHarness,
+) -> None:
+    """A retry twenty-two hours later carries that hour's timestamp, not the enqueue hour.
+
+    The signature covers ``<t>.<body>`` and a verifier refuses a timestamp more than five minutes
+    old, so one minted at enqueue and reused would be refused by every retry after the first five
+    minutes: the delivery would look delivered here and be rejected by every real subscriber.
+    """
+    import asyncio
+
+    from oaf_kernel.webhooks import verify_payload
+
+    harness.webhooks.subscribe("A", "https://down.test/h", ["run.run.succeeded"])
+    harness.webhooks.fail_target("https://down.test/h", 99)
+    asyncio.run(harness.webhooks.deliver(_run_event("7")))
+
+    harness.webhooks.advance(timedelta(0))
+    (delivery,) = harness.webhooks.deliveries()
+    first = harness.webhooks.signature(delivery.id)
+
+    harness.webhooks.advance(timedelta(days=2))
+    last = harness.webhooks.signature(delivery.id)
+    assert first != last, "a retry must not reuse the enqueue signature"
+
+    attempts = harness.webhooks.attempts(delivery.id)
+    raw = json.dumps(
+        harness.webhooks.sent_body(delivery.id), sort_keys=True, separators=(",", ":")
+    ).encode()
+    verify_payload(
+        FakeOutboundWebhooks.SIGNING_SECRET, raw, last, int(attempts[-1].started_at.timestamp())
+    )
+    assert int(last.split(",")[0].removeprefix("t=")) == int(attempts[-1].started_at.timestamp())

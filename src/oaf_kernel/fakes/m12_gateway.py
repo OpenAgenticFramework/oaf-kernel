@@ -770,6 +770,18 @@ class FakeOutboundWebhooks:
     def _send(self, d: _Delivery) -> None:
         sub = self._subs[d.subscription_id]
         no = len(d.attempts) + 1
+        if not sub.active or sub.paused_by_suspension:
+            # Checked here and not only in ``deliver``: a delivery queued while the subscription
+            # was live must not be sent after it is deactivated or the tenant is suspended, and a
+            # 410 on one delivery deactivates the subscription while others are still queued.
+            d.attempts.append(_Attempt(no, self._now, None, "subscription inactive", "dropped"))
+            d.status, d.next_attempt_at = "dropped", None
+            return
+        # Re-signed for every attempt: the signature covers ``<t>.<body>`` and a verifier refuses
+        # a timestamp more than five minutes old, so a signature minted at enqueue would be
+        # rejected by every retry after the first five minutes.
+        raw = json.dumps(d.body, sort_keys=True, separators=(",", ":")).encode()
+        d.signature = sign_payload(self.SIGNING_SECRET, raw, int(self._now.timestamp()))
         left = self._fail.get(sub.url, 0)
         if left > 0:
             self._fail[sub.url] = left - 1
@@ -806,11 +818,19 @@ def _curated(event: Event) -> dict[str, Any]:
     its own credential allows. Anything in the payload whose key does not end in ``_id`` is
     dropped here, which is the fake's stand-in for a reader that cannot return a payload body.
     """
-    ids = {k: v for k, v in event.payload.items() if k.endswith("_id")}
+    ids = {
+        k: v
+        for k, v in event.payload.items()
+        if k.endswith("_id") and isinstance(v, str | int) and not isinstance(v, bool)
+    }
+    # The envelope is written last, so a payload field named ``tenant_id`` or ``event_id`` cannot
+    # overwrite it: a subscriber told the wrong tenant is worse than one told nothing. And the
+    # value is admitted by type as well as by name, because a key ending ``_id`` whose value is an
+    # object would otherwise pass the whole object through.
     return {
+        **ids,
         "type": event.type,
         "event_id": event.id,
         "occurred_at": event.time.isoformat(),
         "tenant_id": event.tenant_id,
-        **ids,
     }

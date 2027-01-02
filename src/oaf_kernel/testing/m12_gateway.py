@@ -972,6 +972,20 @@ class M12OutboundWebhooksSuite(ContractSuite):
         ok = harness.webhooks.subscribe("A", "https://a.test/h", ["run.run.succeeded"])
         assert ok.event_types == ["run.run.succeeded"]
 
+        # The refusal must not have stored the row first. Delivering the refused type now would
+        # reach a persisted subscription, and nothing above would have noticed.
+        await harness.webhooks.deliver(
+            Event(
+                id="9",
+                tenant_id="A",
+                type="run.run.started",
+                time=datetime(2027, 1, 1, tzinfo=UTC),
+                actor=Actor(kind="job", id="job_1"),
+                payload={"run_id": "run_1"},
+            )
+        )
+        assert harness.webhooks.deliveries() == []
+
     async def test_one_event_produces_one_delivery_per_subscription_however_often_the_consumer_runs(
         self, harness: M12WebhooksHarness
     ) -> None:
@@ -1037,8 +1051,21 @@ class M12OutboundWebhooksSuite(ContractSuite):
         assert dropped.status == "dropped"
         assert dropped.attempt_count == 1, "410 must not be retried"
         assert [a.outcome for a in harness.webhooks.attempts(dropped.id)] == ["dropped"]
+        assert dropped.next_attempt_at is None, "a dropped delivery must not be scheduled again"
         assert harness.webhooks.subscription(gone.id).active is False
 
+        # The 500 control says the implementation retries SOMETHING, so that "dropped after one
+        # attempt" is a decision about 410 rather than about every failure. Its attempt count and
+        # scheduled retry are both asserted: a delivery left queued with no attempt and no next
+        # time would otherwise satisfy a bare status check.
         (retrying,) = [d for d in harness.webhooks.deliveries() if d.subscription_id == busy.id]
         assert retrying.status == "queued"
+        assert retrying.attempt_count == 1
+        assert [a.outcome for a in harness.webhooks.attempts(retrying.id)] == ["retrying"]
+        assert retrying.next_attempt_at is not None
         assert harness.webhooks.subscription(busy.id).active is True
+
+        # And the 410 stays dropped past every delay in the schedule, not just past this instant.
+        harness.webhooks.advance(timedelta(days=2))
+        assert harness.webhooks.delivery(dropped.id).attempt_count == 1
+        assert harness.webhooks.delivery(dropped.id).status == "dropped"
