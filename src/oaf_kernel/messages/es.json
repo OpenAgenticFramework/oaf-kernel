@@ -54,6 +54,7 @@
   "auth.rotation_not_allowed": "Esta clave de API no puede rotarse a sí misma. Pide una nueva clave a un administrador.",
   "auth.run_credential_already_bound": "La credencial de esta ejecución ya está vinculada a un ejecutor.",
   "auth.run_scope_exists": "Los permisos de esta ejecución ya están registrados.",
+  "auth.scope_invalid": "El alcance de esta clave nombra una acción o un elemento que no existe.",
   "auth.second_factor_invalid": "Ese código no es válido. Prueba con el código actual de tu aplicación.",
   "auth.setup_already_done": "Este servidor ya está configurado.",
   "auth.signup_closed": "En este servidor solo te puedes registrar con una invitación.",

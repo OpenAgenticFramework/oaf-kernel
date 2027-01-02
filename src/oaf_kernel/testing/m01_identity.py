@@ -30,6 +30,7 @@ from oaf_kernel.contracts.m01_identity import (
     COOKIE_GUARDED_OPERATIONS,
     ROLE_ORDER,
     ActionSpec,
+    ApiKeyScope,
     BrokerBinding,
     BuyerApiKey,
     Credentials,
@@ -423,8 +424,16 @@ class M01Harness(ContractHarness, Protocol):
 
     # API keys and the operator
     async def create_api_key(
-        self, ctx: TenantContext, role: Role, expires_at: datetime | None
+        self,
+        ctx: TenantContext,
+        role: Role,
+        expires_at: datetime | None,
+        scope: ApiKeyScope | None = None,
     ) -> tuple[ApiKeyInfo, SecretStr]: ...
+    async def allows(self, value: SecretStr, action: str, target: Target | None = None) -> bool:
+        """Whether ``authorize`` admits ``action`` for the credential behind ``value``."""
+        ...
+
     async def list_api_keys(self, ctx: TenantContext) -> list[ApiKeyInfo]: ...
     async def revoke_api_key(self, ctx: TenantContext, api_key_id: str) -> None: ...
     async def update_api_key(self, ctx: TenantContext, api_key_id: str, role: Role) -> None: ...
@@ -706,8 +715,6 @@ REAL_ONLY[SUITE] = frozenset(
 
 defer(
     {
-        # phase 5
-        "test_api_key_scope_narrows_never_widens": 5,
         # phase 6
         "test_runner_bound_run_credential_refused_off_its_runner_channel": 6,
         "test_bind_run_credential_only_own_run_and_once": 6,
@@ -1454,6 +1461,38 @@ class M01IdentitySuite(ContractSuite):
         assert await error_code(harness.resolve(adm)) == "tenant.suspended"
 
     # --- API keys and operator ---------------------------------------------------------------
+
+    async def test_api_key_scope_narrows_never_widens(self, harness: M01Harness) -> None:
+        """Phase 5: ``allowed = role ∩ scope``. A table over every role and every declared
+        action, with a scope naming **all** of them — owner-only ones included.
+
+        The property is not "the scope works" but "the scope cannot widen": for every role, a key
+        whose scope names everything must allow **exactly** what a key of that role with no scope
+        allows, and never more. A scope that admitted one extra action would be a key escalating
+        itself past the role it was issued with.
+        """
+        await harness.declare_actions(ACTIONS)
+        await harness.member("owner@example.com", "A", "owner")
+        owner = await harness.member_context("owner@example.com", "A")
+        late = harness.now() + timedelta(days=1)
+        every = frozenset(spec.name for spec in ACTIONS)
+        for role in ROLE_ORDER:
+            _, plain = await harness.create_api_key(owner, role, late)
+            _, scoped = await harness.create_api_key(
+                owner, role, late, scope=ApiKeyScope(actions=every)
+            )
+            for spec in ACTIONS:
+                allowed_plain = await harness.allows(plain, spec.name)
+                allowed_scoped = await harness.allows(scoped, spec.name)
+                assert allowed_scoped == allowed_plain, (
+                    f"{role} key with an all-actions scope disagrees with the same role "
+                    f"unscoped on {spec.name}: scoped={allowed_scoped} plain={allowed_plain}"
+                )
+                # And the role is still the ceiling, whatever the scope said.
+                if ROLE_ORDER.index(role) < ROLE_ORDER.index(spec.min_role):
+                    assert not allowed_scoped, (
+                        f"{role} key was allowed {spec.name}, which needs {spec.min_role}"
+                    )
 
     async def test_lowered_api_key_role_applies_at_once(self, harness: M01Harness) -> None:
         await harness.declare_actions(ACTIONS)
