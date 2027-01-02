@@ -1494,6 +1494,25 @@ class M01IdentitySuite(ContractSuite):
                         f"{role} key was allowed {spec.name}, which needs {spec.min_role}"
                     )
 
+        # The half the "never widens" property cannot see: an implementation that **ignores**
+        # scopes satisfies everything above, because an all-actions scope and no scope permit the
+        # same things. So narrow one to a single action and require the others to be refused,
+        # for every role that could otherwise reach them.
+        one = min(ACTIONS, key=lambda s: ROLE_ORDER.index(s.min_role))
+        for role in ROLE_ORDER:
+            _, narrow = await harness.create_api_key(
+                owner, role, late, scope=ApiKeyScope(actions=frozenset({one.name}))
+            )
+            assert await harness.allows(narrow, one.name) == (
+                ROLE_ORDER.index(role) >= ROLE_ORDER.index(one.min_role)
+            ), f"{role} key scoped to {one.name} disagrees with its role on that action"
+            for spec in ACTIONS:
+                if spec.name != one.name:
+                    assert not await harness.allows(narrow, spec.name), (
+                        f"{role} key scoped to {one.name} alone was allowed {spec.name}: "
+                        "the scope is not narrowing"
+                    )
+
     async def test_lowered_api_key_role_applies_at_once(self, harness: M01Harness) -> None:
         await harness.declare_actions(ACTIONS)
         await harness.member("owner@example.com", "A", "owner")

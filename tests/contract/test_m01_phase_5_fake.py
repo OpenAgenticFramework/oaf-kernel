@@ -1,11 +1,17 @@
 """Phase 5 identity: key scopes, per-minute limits, ``permitted_actions`` and the OAuth client
 session trio (oaf-kernel#17, against M01 as amended by glue#258).
 
-The suite carries one phase-5 name, ``test_api_key_scope_narrows_never_widens``, and that name
-states the property "a scope never widens a role". **Ignoring the scope entirely satisfies it** --
-measured: with ``_scope_allows`` stubbed to ``return True`` the suite test still passes, while
-``test_a_scope_narrows_what_the_role_gave`` below fails. So the narrowing half is tested here,
-where a fake-only test may name the mechanism.
+The suite carries one phase-5 name, ``test_api_key_scope_narrows_never_widens``.
+
+A first version of that test asserted only the property its name states -- "a scope never widens a
+role" -- and **ignoring the scope entirely satisfies that**: measured, with ``_scope_allows``
+stubbed to ``return True`` it stayed green. It now narrows a scope to one action and requires the
+others to be refused, so it fails on that mutation, and every implementation running the suite gets
+the narrowing check rather than only this fake.
+
+What is left here is what a fake-only test may do and a suite test may not: name the mechanism --
+``_scope_allows``, the ``targeted`` declaration, ``SCOPED_KEY_OPERATIONS``, the session family
+behind an OAuth chain.
 """
 
 from __future__ import annotations
@@ -13,7 +19,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from oaf_kernel.contracts.m01_identity import (
     ActionSpec,
@@ -32,11 +38,15 @@ from .test_m01_fake import FakeM01Harness
 pytestmark = pytest.mark.anyio
 
 ACTIONS = (
-    ActionSpec(name="run.read", min_role="viewer", shareable=True, reads_only=True),
-    ActionSpec(name="run.start", min_role="operator"),
-    ActionSpec(name="workflow.read", min_role="builder", shareable=True, reads_only=True),
-    ActionSpec(name="member.list", min_role="viewer", reads_only=True),
-    ActionSpec(name="tenant.settings", min_role="admin"),
+    # ``targeted`` is the action's own declaration, not a guess from the call: a scope with
+    # ``targets`` refuses a targeted action presented without one.
+    ActionSpec(name="run.read", min_role="viewer", shareable=True, reads_only=True, targeted=True),
+    ActionSpec(name="run.start", min_role="operator", targeted=True),
+    ActionSpec(
+        name="workflow.read", min_role="builder", shareable=True, reads_only=True, targeted=True
+    ),
+    ActionSpec(name="member.list", min_role="viewer", reads_only=True),  # workspace-level
+    ActionSpec(name="tenant.settings", min_role="admin"),  # workspace-level
 )
 WF = TargetRef(kind="workflow", id="wf_one")
 OTHER_WF = TargetRef(kind="workflow", id="wf_two")
@@ -315,3 +325,90 @@ async def test_revoke_of_another_clients_token_is_a_no_op_and_says_nothing(
     await h.fake.revoke_oauth_client_session("cli_A", SecretStr("never-issued"))
     fresh = await h.fake.refresh_oauth_client_session("cli_A", tokens.refresh_token)
     assert fresh.access_token.get_secret_value()  # cli_A's chain survived cli_B's attempt
+
+
+# --- what the first review round found ---------------------------------------------------
+
+
+async def test_omitting_the_target_does_not_defeat_a_targets_scope(h: FakeM01Harness) -> None:
+    """The action declares whether it takes a target; the call does not get to say. Reading it off
+    the call let a caller escape the restriction by leaving the target out."""
+    key = await _key(
+        h, "owner", ApiKeyScope(actions=frozenset({"run.start"}), targets=frozenset({WF}))
+    )
+    assert await _allows(h, key, "run.start", Target(ref=WF))
+    assert not await _allows(h, key, "run.start", None)  # targeted, presented without one
+
+
+async def test_a_scoped_key_cannot_reach_m1s_own_operations(h: FakeM01Harness) -> None:
+    """A scope names declared actions and no M1 operation is one, so a scope can never name them:
+    "allowed = role ∩ scope, never wider" makes that a refusal rather than a gap."""
+    scoped = await _key(h, "owner", ApiKeyScope(actions=frozenset({"run.read"})))
+    assert await error_code(h.fake.list_api_keys(scoped)) == "auth.forbidden"
+    assert await error_code(h.fake.revoke_api_key(scoped, "key_whatever")) == "auth.forbidden"
+    # and the control: an unscoped admin key of the same role still can
+    plain = await _key(h, "owner")
+    assert await h.fake.list_api_keys(plain) is not None
+
+
+async def test_rate_limit_for_still_answers_for_a_scoped_key(h: FakeM01Harness) -> None:
+    """M12 asks it *about* the key; refusing it would break the limit lookup the scope needs."""
+    scoped = await _key(
+        h, "owner", ApiKeyScope(actions=frozenset({"run.read"})), RateLimit(requests_per_minute=30)
+    )
+    limit = await h.fake.rate_limit_for(scoped)
+    assert limit is not None and limit.requests_per_minute == 30
+
+
+async def test_an_oauth_client_chain_is_refused_by_the_browser_endpoints(
+    h: FakeM01Harness,
+) -> None:
+    """The chain lives in the session estate so M1's revocation reaches it. That is not the same as
+    being usable at refreshSession: a client's token must not drive the first-party endpoints."""
+    tokens = await _oauth(h)
+    assert await error_code(h.fake.refresh_session(tokens.refresh_token)) == "auth.refresh_invalid"
+    # and nothing was revoked by that attempt: the client's own refresh still works
+    fresh = await h.fake.refresh_oauth_client_session("cli_A", tokens.refresh_token)
+    assert fresh.access_token.get_secret_value()
+
+
+async def test_a_client_session_cannot_issue_another_clients_chain(h: FakeM01Harness) -> None:
+    """Only a first-party sign-in authorizes a client, or client A turns its grant into B's."""
+    tokens = await _oauth(h)
+    client_ctx = h.fake.resolve_bearer(tokens.access_token)
+    assert (
+        await error_code(h.fake.issue_oauth_client_session(client_ctx, "cli_B")) == "auth.forbidden"
+    )
+
+
+async def test_a_stored_rate_limit_cannot_be_raised_through_the_callers_object(
+    h: FakeM01Harness,
+) -> None:
+    """Frozen, so a limit cannot be moved past the bound createApiKey just checked."""
+    limit = RateLimit(requests_per_minute=60)
+    scoped = await _key(h, "owner", None, limit)
+    with pytest.raises(ValidationError):
+        limit.requests_per_minute = 12000  # type: ignore[misc]
+    stored = await h.fake.rate_limit_for(scoped)
+    assert stored is not None and stored.requests_per_minute == 60
+
+
+async def test_a_target_that_is_supplied_is_checked_whatever_the_action_declared(
+    h: FakeM01Harness,
+) -> None:
+    """``targeted`` decides what a *missing* target means and nothing else.
+
+    Reading it as "only targeted actions are target-checked" fails **open**, and because it
+    defaults to ``False`` that is every action of every module that has not declared one: the
+    scope's ``targets`` would be ignored on exactly the calls it was written to constrain.
+    """
+    key = await _key(
+        h,
+        "owner",
+        ApiKeyScope(actions=frozenset({"member.list"}), targets=frozenset({WF})),
+    )
+    # member.list declares targeted=False, so with no target the scope's targets do not apply
+    assert await _allows(h, key, "member.list", None)
+    # but a target handed over is still checked against the set
+    assert await _allows(h, key, "member.list", Target(ref=WF))
+    assert not await _allows(h, key, "member.list", Target(ref=OTHER_WF))

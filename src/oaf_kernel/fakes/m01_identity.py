@@ -1244,7 +1244,21 @@ class FakeIdentity:
         ]:
             del self._shares[share_id]
 
-    def _decide(self, ctx: TenantContext, action: str, target: Target | None) -> tuple[bool, str]:
+    def _decide(
+        self,
+        ctx: TenantContext,
+        action: str,
+        target: Target | None,
+        *,
+        for_listing: bool = False,
+    ) -> tuple[bool, str]:
+        """``for_listing`` asks the operations question rather than the authorization one: the
+        scope's ``actions`` apply and its ``targets`` do not. Only ``permitted_actions`` sets it.
+
+        Without it the two questions collide on exactly one input. A listing asks with no target,
+        and a scope with ``targets`` refuses a **targeted** action presented without one -- so the
+        listing would silently become target-filtered, which the contract says it is not.
+        """
         if action in self._denied:
             return False, "auth.forbidden"
         if self._allow_all:
@@ -1268,7 +1282,11 @@ class FakeIdentity:
         # ``shareable`` action below admin on a target with parents *and* sharing that would
         # otherwise permit it, which none of them sets up. The placement is the careful reading, not
         # a fixed defect; a test that pins it is owed.
-        if spec is not None and row is not None and not self._scope_allows(row, spec, target):
+        if (
+            spec is not None
+            and row is not None
+            and not self._scope_allows(row, spec, target, for_listing=for_listing)
+        ):
             return False, "auth.forbidden"
         if ctx.request_id in self._undo_contexts:
             return self._undo_allows(ctx, action, target), "auth.forbidden"
@@ -1403,7 +1421,14 @@ class FakeIdentity:
         return self._may_use(row, tenant_id, target.ref, spec.name)
         # Step 5: the operator is not a tenant role; nothing above reads it.
 
-    def _scope_allows(self, row: _Credential, spec: ActionSpec, target: Target | None) -> bool:
+    def _scope_allows(
+        self,
+        row: _Credential,
+        spec: ActionSpec,
+        target: Target | None,
+        *,
+        for_listing: bool = False,
+    ) -> bool:
         """Phase 5: ``allowed = role ∩ scope``, never wider (contract section 2, step 2).
 
         Only an ``api_key`` carries a scope; every other kind is unaffected. ``targets`` constrains
@@ -1420,8 +1445,16 @@ class FakeIdentity:
             return True
         if spec.name not in scope.actions:
             return False
-        if scope.targets is None or target is None:
+        if scope.targets is None or for_listing:
             return True
+        if target is None:
+            # A **targeted** action presented without its target is refused, or a caller defeats the
+            # restriction by omitting it. An untargeted one is governed by ``actions`` alone.
+            return not spec.targeted
+        # A target that is here is checked, whatever the action declared. ``targeted`` decides only
+        # what a *missing* target means: reading it the other way round fails **open**, and since
+        # it defaults to ``False`` that would be every action of every module that has not declared
+        # one -- the scope's ``targets`` silently ignored on exactly the calls it is written for.
         return target.ref in scope.targets or any(p in scope.targets for p in target.parents)
 
     def _may_read_parent(self, row: _Credential, tenant_id: str, parent: TargetRef) -> bool:
@@ -1932,7 +1965,7 @@ class FakeIdentity:
             # Every step ``authorize`` takes that does not need another module's rows. A target of
             # ``None`` is what makes this a question about operations: the sharing step returns
             # early on it, so shares are ignored without being special-cased here.
-            allowed, _ = self._decide(ctx, name, None)
+            allowed, _ = self._decide(ctx, name, None, for_listing=True)
             if allowed:
                 out.add(name)
         return frozenset(out)
@@ -1970,6 +2003,9 @@ class FakeIdentity:
             or self._membership(family.user_id, family.last_tenant_id) is None
         ):
             raise _err("auth.refresh_invalid")
+        # The tenant's second-factor rule applies on refresh as it does to an ordinary session:
+        # a long-lived client chain must not outlive a requirement the tenant turned on.
+        self._check_target_factor(family, family.last_tenant_id)
         access, expires_at = self._mint_session(family, family.last_tenant_id)
         token.superseded_at = now
         return OAuthClientTokens(
@@ -2008,8 +2044,19 @@ class FakeIdentity:
         """
         self._maybe_fail("issue_oauth_client_session")
         row = self._admit(ctx, "issue_oauth_client_session", {"session"})
+        signed_in = self._families.get(row.family_id or "")
+        # Only a first-party sign-in authorizes a client: a session already minted *for* a client
+        # cannot mint another client's chain, or client A turns its grant into client B's.
+        if signed_in is None or signed_in.client_id is not None:
+            raise _err("auth.forbidden")
+        # The tenant's second-factor rule is the sign-in's, not a fresh one: issuing through OAuth
+        # must not launder a session past a requirement the browser had to satisfy.
+        self._check_target_factor(signed_in, ctx.tenant_id)
         family = self._new_family(row.subject_id, ctx.tenant_id, "oauth", second_factor=False)
         family.client_id = client_id
+        family.auth_time = signed_in.auth_time
+        family.auth_method = signed_in.auth_method
+        family.second_factor_at = signed_in.second_factor_at
         access, expires_at = self._mint_session(family, ctx.tenant_id)
         return OAuthClientTokens(
             access_token=access,
@@ -2217,6 +2264,11 @@ class FakeIdentity:
         token = self._refresh.get(hash_token(refresh_token.get_secret_value()))
         family = self._families.get(token.family_id) if token else None
         if token is None or family is None or family.revoked:
+            raise _err("auth.refresh_invalid")
+        # Phase 5: an MCP client's chain carries a ``client_id`` and is refused here. It lives in
+        # the session estate so that M1's revocation reaches it, which is not the same as being
+        # usable at the browser's own endpoints. Nothing is revoked: the chain is not at fault.
+        if family.client_id is not None:
             raise _err("auth.refresh_invalid")
         if now - token.issued_at > REFRESH_IDLE or now - family.created_at > REFRESH_ABSOLUTE:
             raise _err("auth.refresh_invalid")
@@ -2682,9 +2734,31 @@ class FakeIdentity:
             raise _err("auth.credential_kind_not_accepted")
         return self._row(ctx)
 
+    #: Phase 5: M1's own operations a **scoped** key may still call. Everything else is refused,
+    #: because an ``ApiKeyScope`` names declared actions and no M1 operation is one -- so a scope
+    #: can never name them, and "allowed = role ∩ scope, never wider" makes that a refusal. The
+    #: polarity matters: an operation added later is refused until somebody decides otherwise,
+    #: rather than admitted because nobody thought about it.
+    SCOPED_KEY_OPERATIONS = frozenset(
+        {
+            # Asked *about* the key by M12, not an action by it.
+            "rate_limit_for",
+            # Reads of the caller's own credential, which carry no authority of their own.
+            "current_credential_person",
+            "describe_users",
+            # Rotating its own value: about the credential, not an action on the product, and it
+            # cannot widen anything because the new key carries the same scope and limit.
+            "rotateCurrentApiKey",
+        }
+    )
+
     def _admit(self, ctx: TenantContext, operation: str, kinds: set[str]) -> _Credential:
         """Kind check, a live row, and the first-admin exception for every other operation."""
         row = self._kinds(ctx, kinds)
+        if row.kind == "api_key" and operation not in self.SCOPED_KEY_OPERATIONS:
+            key = self._api_keys.get(row.subject_id)
+            if key is not None and key.scope is not None:
+                raise _err("auth.forbidden")
         if (
             row.kind == "session"
             and operation not in ENROLMENT_OPERATIONS
@@ -2844,6 +2918,7 @@ class FakeIdentity:
             token is None
             or family is None
             or family.revoked
+            or family.client_id is not None  # phase 5: an MCP client's chain, not a browser's
             or token.superseded_at is not None
             or now - token.issued_at > REFRESH_IDLE
             or now - family.created_at > REFRESH_ABSOLUTE

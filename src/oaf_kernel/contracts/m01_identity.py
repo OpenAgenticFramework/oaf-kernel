@@ -181,6 +181,17 @@ class ActionSpec(BaseModel):
         "none", "bound_connection", "pinned_child", "own_run", "own_thread", "own_agent_knowledge"
     ] = "none"  # last two: ruling R13
     job_ok: bool = False  # admitted for a `job` credential (ADR 0006 A2)
+    targeted: bool = False
+    """Phase 5: whether this action is called with a ``Target``.
+
+    ``ApiKeyScope.targets`` constrains the actions that take a target, and **the action** says
+    which those are -- not the presence of a ``target`` argument on one call. Inferring it from the
+    call lets a caller defeat the restriction by omitting the target, so a scope with ``targets``
+    refuses a targeted action presented without one.
+
+    Defaults to ``False``, which leaves a module that has not declared it exactly where it was: its
+    actions are governed by ``actions`` alone. A module turning this on narrows its own actions.
+    """
 
 
 #: ``OperationReads.bound_to``: which targets a named secondary read may reach (M01 section 2).
@@ -421,6 +432,10 @@ class RateLimit(BaseModel):
     requests_per_minute: int
     """1..1200; outside that range ``createApiKey`` raises ``request.validation``
     (phase 5, amended 2027-01-01, oaf-kernel#17)."""
+
+    # Frozen so a stored limit cannot be raised through the object the caller still holds, which
+    # would move it past the bound ``createApiKey`` just checked.
+    model_config = ConfigDict(frozen=True)
 
 
 class MemberContact(BaseModel):
