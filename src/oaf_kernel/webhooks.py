@@ -21,6 +21,7 @@ helper accepts the other's header.
 """
 
 import hmac
+import re
 from hashlib import sha256
 
 __all__ = ["DEFAULT_TOLERANCE_SECONDS", "sign_payload", "verify_payload"]
@@ -48,8 +49,8 @@ def _check_t(t: int) -> int:
 
     The return value is deliberately a **plain** int and callers use it in place of their
     argument. An ``int`` subclass may override ``__str__``, and ``f"t={t}"`` would then write
-    something that is not the number signed: ``IntEnum`` members print as their name on some
-    definitions, which produced ``t=invalid`` beside a digest over ``1``.
+    something other than the number signed: an ``IntEnum`` printing as its name yields
+    ``t=invalid`` beside a digest over ``1``.
     """
     if isinstance(t, bool) or not isinstance(t, int):
         raise TypeError("t is a unix timestamp in whole seconds")
@@ -68,57 +69,47 @@ def sign_payload(secret: bytes, body: bytes, t: int) -> str:
     ``t`` must be a non-negative integer of seconds. ``body`` is the exact bytes that will be
     sent; callers must not re-encode it afterwards.
     """
+    if not secret:
+        raise ValueError("secret must not be empty")
     t = _check_t(t)
     return f"t={t},v1={_digest(secret, body, t)}"
+
+
+_HEADER_RE = re.compile(
+    r"^t=(?P<t>0|[1-9][0-9]{0,19}),v1=(?P<v1>[0-9a-f]{64})"
+    r"(?:,(?!t=|v1=)[a-z][a-z0-9]*=[^,]*)*$"
+)
+"""The only header spelling that exists.
+
+Anchored, ordered and exact, which is the point: every tolerance a parser offers is another
+pair of byte strings that share one signature, and this header is one we generate ourselves,
+so there is nothing to be lenient towards. No whitespace anywhere, ``t`` before ``v1``, no
+leading zero, at most 20 digits, 64 lowercase hex, and ``t`` and ``v1`` each exactly once.
+
+The trailing group admits further ``key=value`` parameters so a future ``v2`` can be added
+beside ``v1`` without this refusing the deliveries of senders that have adopted it. Its
+lookahead keeps ``t`` and ``v1`` out of that group, so a repeated key cannot arrive through it.
+
+The digit shape here and ``_check_t``'s numeric bound have to describe the same set of
+timestamps, or the signer would emit a header this refuses. They are not one expression
+because one screens a string and the other a number; what holds them together is that
+``_MAX_T`` is derived from ``_MAX_T_DIGITS``, and a test asserts the two agree.
+"""
 
 
 def _parse(header: str) -> tuple[int, str]:
     """``(t, v1)`` from a header value, or ``ValueError("malformed")``.
 
-    Exactly one ``t`` and one ``v1`` are required. Any other key is **ignored**, so a future
-    ``v2`` can be added beside ``v1`` without this function refusing the deliveries of senders
-    that have already adopted it. A repeated ``t`` or ``v1`` is refused rather than resolved:
-    picking one of two candidate digests is how a verifier is talked into checking the weaker.
+    A header that is absent reaches callers as ``None`` rather than as a string, so its type is
+    checked here: without that, a receiver catching ``ValueError`` to answer "unsigned" gets an
+    ``AttributeError`` instead and returns a server error for an ordinary unsigned request.
     """
-    seen: dict[str, str] = {}
-    for part in header.split(","):
-        # Strip the whole token, never the value inside it. `t=1, v1=x` is an ordinary way to
-        # write a comma-separated header, while `t= 1` is a timestamp nobody signed: stripping
-        # the value would make those two spellings verify the same payload.
-        key, sep, value = part.strip().partition("=")
-        if not sep:
-            raise ValueError("malformed")
-        if key in ("t", "v1"):
-            if key in seen:
-                raise ValueError("malformed")
-            seen[key] = value
-    if seen.keys() != {"t", "v1"}:
+    if not isinstance(header, str):
         raise ValueError("malformed")
-    raw_t, v1 = seen["t"], seen["v1"]
-    # `str.isdigit` rather than a bare `int()`: int() accepts "1_700" as 1700, a leading "+",
-    # surrounding whitespace and unicode digits, so it would read several spellings of a
-    # timestamp as the same number while only one of them was signed.
-    # `str.isdigit` rather than a bare `int()`: int() accepts "1_700" as 1700, a leading "+",
-    # surrounding whitespace and unicode digits, so it would read several spellings of a
-    # timestamp as the same number while only one of them was signed. The length bound is for
-    # the same reason one layer down: past 4300 digits int() raises its own ValueError, whose
-    # message is not one of this function's three reasons.
-    if not raw_t.isascii() or not raw_t.isdigit() or len(raw_t) > _MAX_T_DIGITS:
+    m = _HEADER_RE.match(header)
+    if m is None:
         raise ValueError("malformed")
-    # A leading zero is the same canonicalisation fault again: "01700000000" and "1700000000"
-    # are different header bytes that int() maps to one number, so a signature over one would
-    # verify the other. Only the spelling that was signed is accepted.
-    if len(raw_t) > 1 and raw_t[0] == "0":
-        raise ValueError("malformed")
-    # The digit count above is what makes this int() safe to run; the bound itself is _check_t's,
-    # so a timestamp the signer would refuse is malformed here rather than merely unsigned.
-    try:
-        t = _check_t(int(raw_t))
-    except (TypeError, ValueError):
-        raise ValueError("malformed") from None
-    if not v1 or not v1.isascii() or len(v1) != 64 or not all(c in "0123456789abcdef" for c in v1):
-        raise ValueError("malformed")
-    return t, v1
+    return int(m["t"]), m["v1"]
 
 
 def verify_payload(
@@ -130,7 +121,11 @@ def verify_payload(
 ) -> None:
     """Return ``None`` if ``header`` signs ``body``; otherwise raise ``ValueError``.
 
-    The exception's only argument is the reason, one of:
+    Three reasons describe the **header**, and a caller routing on them should match these
+    exactly. Arguments that are wrong in themselves, a negative or non-integer ``tolerance`` or
+    ``now`` and an empty ``secret``, raise ``ValueError`` or ``TypeError`` carrying a sentence
+    instead: those are faults in the caller, not statements about the delivery, and a receiver
+    that answered "unsigned" to them would hide its own misconfiguration. The reasons are:
 
     - ``malformed`` — the header is not ``t=<digits>,v1=<64 lowercase hex>``.
     - ``mismatch`` — well-formed, and not this body under this secret.
@@ -148,9 +143,13 @@ def verify_payload(
     cannot use the difference between ``expired`` and ``mismatch`` to learn whether a timestamp
     it chose was inside the window.
     """
-    # Not just `< 0`: a float NaN compares false against every bound, so `nan < 0` passes the
-    # guard and `abs(now - t) > nan` is false, which silently disables expiry altogether. The
-    # annotations say int; nothing enforces them at runtime, so this does.
+    # A float NaN compares false against every bound, so `nan < 0` would pass a non-negative
+    # guard and `abs(now - t) > nan` is false as well, disabling expiry entirely while reporting
+    # nothing. The annotations say int; nothing enforces them at runtime, so this does.
+    # An unset secret arriving as b"" would let anyone compute a signature this accepts, and
+    # the verification would read as success rather than as the configuration fault it is.
+    if not secret:
+        raise ValueError("secret must not be empty")
     if isinstance(now, bool) or not isinstance(now, int):
         raise TypeError("now is a unix timestamp in whole seconds")
     if isinstance(tolerance, bool) or not isinstance(tolerance, int):

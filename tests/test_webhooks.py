@@ -134,7 +134,12 @@ class Malformed(unittest.TestCase):
             self.bad(header)
 
     def test_timestamps_that_int_would_accept_but_nobody_signed(self) -> None:
-        """``int()`` reads all of these; only plain digits were ever signed."""
+        """Spellings a lenient parser would fold together; only plain digits are signed.
+
+        ``int()`` itself reads five of the eight: ``0x65``, ``1.0`` and ``1e9`` it refuses, and
+        the claim that it accepts all of them was wrong. The header pattern refuses all eight,
+        which is the property worth holding.
+        """
         digest = sign_payload(SECRET, BODY, T).split("v1=")[1]
         for raw in (
             "1_700000000",
@@ -148,19 +153,48 @@ class Malformed(unittest.TestCase):
         ):
             self.bad(f"t={raw},v1={digest}")
 
-    def test_whitespace_around_a_token_is_tolerated_but_not_inside_one(self) -> None:
-        """`t=1, v1=x` is an ordinary comma-separated header and is accepted.
+    def test_no_whitespace_is_tolerated_anywhere(self) -> None:
+        """Every tolerance is another pair of byte strings that share one signature.
 
-        The asymmetry is deliberate and worth stating: a space *before* the digits sits inside
-        the value (`t= 1`) and is refused, while one at the end of the last token (`t=1 `) is
-        optional whitespace the token strip removes, exactly as an HTTP parser would. Only the
-        second is tolerated, and neither changes which bytes were signed.
+        `str.strip()` removes all Unicode whitespace and the C0 separators, not only space and
+        tab, so an earlier lenient version accepted a non-breaking space and U+2028 beside the
+        digits. The header is one we generate, so there is nothing to be lenient towards.
         """
         h = sign_payload(SECRET, BODY, T)
-        verify_payload(SECRET, BODY, h.replace(",", ", "), T)
-        verify_payload(SECRET, BODY, f"  {h}  ", T)
-        verify_payload(SECRET, BODY, f"t={T} ,v1={h.split('v1=')[1]}", T)
-        self.bad(f"t= {T},v1={h.split('v1=')[1]}")
+        digest = h.split("v1=")[1]
+        for header in (
+            h.replace(",", ", "),
+            f"  {h}  ",
+            f"t={T} ,v1={digest}",
+            f"t= {T},v1={digest}",
+            f"t={T}\xa0,v1={digest}",
+            f"t={T},\nv1={digest}",
+            f"t ={T},v1={digest}",
+            f"t={T},v1 ={digest}",
+        ):
+            self.bad(header)
+
+    def test_the_order_is_fixed_so_two_spellings_cannot_share_a_signature(self) -> None:
+        digest = sign_payload(SECRET, BODY, T).split("v1=")[1]
+        self.bad(f"v1={digest},t={T}")
+
+    def test_a_repeated_key_cannot_arrive_through_the_forward_compatible_tail(self) -> None:
+        """`t =5` once slipped past the duplicate check by not being spelled `t`."""
+        h = sign_payload(SECRET, BODY, T)
+        for header in (f"{h},t=5", f"{h},v1=00", f"{h},t =5,v1 =zz"):
+            self.bad(header)
+
+    def test_an_absent_header_reads_as_malformed_not_as_a_crash(self) -> None:
+        """`headers.get(...)` gives None, and a receiver catching ValueError must not get a 500."""
+        for header in (None, b"t=1,v1=x", 17):
+            with self.assertRaises(ValueError) as cm:
+                verify_payload(SECRET, BODY, header, T)  # type: ignore[arg-type]
+            self.assertEqual(reason(cm), "malformed")
+
+    def test_a_trailing_or_junk_token_is_malformed(self) -> None:
+        h = sign_payload(SECRET, BODY, T)
+        for header in (f"{h},", f"{h},junk", f"{h},=", f"{h},V2=x"):
+            self.bad(header)
 
     def test_digests_of_the_wrong_shape(self) -> None:
         digest = sign_payload(SECRET, BODY, T).split("v1=")[1]
@@ -170,10 +204,12 @@ class Malformed(unittest.TestCase):
     def test_an_unknown_key_is_ignored_so_a_later_version_can_be_added(self) -> None:
         h = sign_payload(SECRET, BODY, T)
         verify_payload(SECRET, BODY, f"{h},v2=anything", T)
+        verify_payload(SECRET, BODY, f"{h},v2=anything,v3=more", T)
 
 
 class CanonicalSpelling(unittest.TestCase):
-    """Two header spellings must never share one signature."""
+    """Two header spellings must never share one signature, and none do: the pattern is
+    anchored, so the only spelling that verifies is the one the signer writes."""
 
     def test_a_leading_zero_does_not_verify_a_signature_made_without_one(self) -> None:
         h = sign_payload(SECRET, BODY, T)
@@ -200,7 +236,7 @@ class SignerAndVerifierAgree(unittest.TestCase):
             verify_payload(SECRET, BODY, sign_payload(SECRET, BODY, t), t, tolerance=0)
 
     def test_the_signer_refuses_what_the_verifier_would_call_malformed(self) -> None:
-        """Before this, sign_payload(.., 10**20) produced a header it could not verify."""
+        """A bound on one side only would emit headers the other side calls malformed."""
         with self.assertRaises(ValueError):
             sign_payload(SECRET, BODY, 10**20)
 
@@ -215,7 +251,7 @@ class SignerAndVerifierAgree(unittest.TestCase):
 
 
 class OneRuleNotTwo(unittest.TestCase):
-    """The timestamp bound needed three patches before it became one rule. These hold it."""
+    """The signer screens a number and the parser a string; these hold them to one answer."""
 
     def test_an_int_subclass_cannot_change_what_gets_written(self) -> None:
         """`f"t={t}"` calls __str__, so a subclass could write something it did not sign.
@@ -250,11 +286,10 @@ class OneRuleNotTwo(unittest.TestCase):
         """The parser screens by digit count and `_check_t` by value, and only this holds them
         to the same answer.
 
-        The previous version of this test asserted that a 21-digit timestamp is malformed, which
-        passes whether or not the parser consults `_check_t` at all: the digit screen catches it
-        first. A mutation removing the `_check_t` call failed nothing. What is actually worth
-        holding is that the two constants cannot be changed apart, which is what would make the
-        two screens disagree.
+        Asserting that a 21-digit timestamp is malformed does not hold this: the digit shape in the
+        header pattern catches that on its own, whichever bound `_check_t` carries. What is worth
+        holding is that the two constants cannot be changed apart, since that is what would make
+        the string screen and the numeric one disagree.
         """
         self.assertEqual(_MAX_T, 10**_MAX_T_DIGITS - 1)
         self.assertEqual(len(str(_MAX_T)), _MAX_T_DIGITS)
@@ -279,10 +314,29 @@ class NotWholeSeconds(unittest.TestCase):
         with self.assertRaises(TypeError):
             verify_payload(SECRET, BODY, h, float("nan"))  # type: ignore[arg-type]
 
+    def test_a_boolean_is_not_a_clock_or_a_window(self) -> None:
+        """True is an int in Python, and would read as the second after the epoch."""
+        h = sign_payload(SECRET, BODY, 1)
+        with self.assertRaises(TypeError):
+            verify_payload(SECRET, BODY, h, True)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            verify_payload(SECRET, BODY, h, 1, tolerance=True)  # type: ignore[arg-type]
+
     def test_a_float_clock_is_refused_even_when_it_is_a_whole_number(self) -> None:
         h = sign_payload(SECRET, BODY, T)
         with self.assertRaises(TypeError):
             verify_payload(SECRET, BODY, h, float(T))  # type: ignore[arg-type]
+
+
+class EmptySecret(unittest.TestCase):
+    def test_neither_half_works_with_an_unset_secret(self) -> None:
+        """b"" would let anyone compute a signature that verifies, and read as success."""
+        with self.assertRaises(ValueError) as cm:
+            sign_payload(b"", BODY, T)
+        self.assertIn("must not be empty", reason(cm))
+        with self.assertRaises(ValueError) as cm:
+            verify_payload(b"", BODY, sign_payload(SECRET, BODY, T), T)
+        self.assertIn("must not be empty", reason(cm))
 
 
 class KnownLimit(unittest.TestCase):
